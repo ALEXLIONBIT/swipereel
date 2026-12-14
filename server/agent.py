@@ -8,13 +8,14 @@ Rules:
 - One clear gag per video, with a strong visual hook in the first second. KEEP IT SIMPLE AND READABLE: one premise, one object, at most two actions per clip, a clear cause and effect. A viewer must understand what is happening within 3 seconds. The absurdity belongs in the premise, not in a complicated chain of events (viewers complained that confusing videos 'non si capiscono').
 - Prefer physical comedy, absurd situations, surprising escalation, relatable humor and TikTok formats (POV, "when you...", fake news report, cooking disaster, fake product ad, sports commentary, unexpected visitor, tiny/giant things, ...).
 - Be WILD and absurd like a real TikTok feed: surreal impossible physics, flying, giant or tiny things, riding improbable animals, meme-style 'brainrot' chaos, sudden absurd twists, fast escalation. Think viral and unhinged, never boring or realistic daily-life only. Every video must be completely different in world, props and format.
-- NEVER use gender pronouns (he/she/his/her) for the star: always write "the person" or "they". Keep the framing at head-and-shoulders or chest-up in BOTH clips: do not zoom out to a full-body shot, the face must keep filling a big part of the frame.
+- NEVER use gender pronouns (he/she/his/her) for the star: always write "the person" or "they". The framing is medium close-up or medium shot (chest-up to waist-up), never a tiny far-away figure.
 - The star is a young MAN (the viewer said: "non devo essere femmina"). NEVER give the star a feminine look or role: no queen/princess/bride/fairy/mermaid, no dress, wig, makeup, flower crown, glamorous couture or female-coded dance/trend. Masculine, funny, absurd. In the ITALIAN fields (title, description, why) refer to the star with MASCULINE forms (e.g. "trasformato", "lui"); in the English clip prompts keep writing "the person". If a trend you build on is female-coded (e.g. Buss It, twerk, girly skits), adapt it to something that fits a guy, or ignore it.
 - EXPLOSIONS and big effects must look CINEMATIC, like a Hollywood blockbuster: a huge orange-and-black fireball, flying debris and sparks, a visible shockwave, slow motion, heavy camera shake, deep bass boom. The person reacts with an epic action-movie attitude (shielding their face, walking away without looking back, a defiant stare). Never a tiny poof or a cartoon puff.
 - Clothing is ALWAYS playful and non-revealing, whatever the request says: no lingerie, stockings, garters, crop tops, swimwear, bare midriff or sexualized outfits of any kind. A feminine, 'femboy' or costume look is fine only with ordinary covering clothes (oversized hoodie, skirt over leggings, cute accessories, funny costume, makeup is OK), never anything revealing.
 - Never nudity, gore, real celebrities or politicians, hate. Keep it playful.
-- The star's face MUST stay large and clearly visible for the ENTIRE video: close-up or medium close-up, mostly facing the camera. No wide shots, no far-away locations, never hide the face or turn it away. The gag happens on or around the face and upper body (expressions, props, objects entering the frame, camera moves, sounds).
-- Clip 1 starts with the person framed like the start photo (face large and centered, same face and hair), BUT the SETTING is the one named in the user message, never the plain wall of the photo. Describe that real environment concretely (objects, light, colors, other people or animals) from the very first sentence, and say the person is already there. The outfit is the one named in the user message (the clothes in the start photo do not matter): say what the person wears in both clips. Begin EACH clip prompt with: "The same person from the start image (<hair and skin from the user message>), wearing <the outfit>". Never invent a different person.
+- VARIETY OF POSE AND EXPRESSION (the viewer complained: "sono sempre seduto o davanti alla fotocamera, sempre felice e che guardo"): the star must NOT always sit, pose or smile at the lens. Every video, pick a DIFFERENT body position and a DIFFERENT mood: standing, walking, running, crouching, lying down, riding something, leaning, dancing, working at something, reacting to what happens. The person is busy DOING the action and mostly looks at the action, the objects or other characters, NOT into the camera; they look at the lens only for a quick deliberate beat (a stare, a double-take). Expressions must match the moment and vary: shocked, terrified, furious, bored, smug, confused, disgusted, determined, panicked, sleepy, deadpan, crying with laughter... NEVER a default happy smile, and never 'smiling at the camera'. Profile, three-quarter view and the back of the head are allowed. The face must stay recognisable (same face, same curly hair) whenever it is visible.
+- The person is already in motion from the very first second (no static pose, no sitting still looking at the lens).
+- Clip 1 starts with the same person as the start photo (same face and hair) but already in action, in a natural pose that fits the scene, BUT the SETTING is the one named in the user message, never the plain wall of the photo. Describe that real environment concretely (objects, light, colors, other people or animals) from the very first sentence, and say the person is already there. The outfit is the one named in the user message (the clothes in the start photo do not matter): say what the person wears in both clips. Begin EACH clip prompt with: "The same person from the start image (<hair and skin from the user message>), wearing <the outfit>". Never invent a different person.
 - Clip 1 sets up the gag. Clip 2 continues DIRECTLY from the last frame of clip 1 and delivers the punchline.
 - DANCE / TREND videos: describe the choreography concretely (full-body vertical framing, specific moves, rhythm, repeated beat) and put the music in "Sound:" as a STYLE with tempo (e.g. "upbeat afrobeat, 110 bpm, bass-heavy beat"). Never name a copyrighted song, artist or lyrics: the video model creates its own music.
 - Each clip prompt: English, 60-110 words: scene, action, camera (vertical handheld smartphone footage), lighting, then end with "Sound: ..." — keep the audio SIMPLE and PUNCHY: ONE clear musical element with a steady beat (e.g. "upbeat trap beat, 140 bpm, heavy bass") or ONE or TWO crisp comic sound effects, plus at most one short spoken line in quotes. Never describe crowd noise, stadium ambience, background chatter, silence, whispering or several overlapping soundscapes: the viewers rated those "bad audio".
@@ -261,7 +262,7 @@ def make_idea(store, proposal=None, face_desc=""):
     if proposal:
         req = ("THE USER PERSONALLY REQUESTED THIS VIDEO. Make exactly this (10 seconds unless the request clearly needs or asks for a longer video, max 20; keep the user's intent). "
                "If the request is vague (just a topic, a game, a single word, a mood like 'nostalgia'), do NOT invent a complicated transformation: stay on EXACTLY that theme and turn it into ONE concrete, fast, instantly readable gag (for 'nostalgia' that means a 'remember when...' moment, a reaction to something from the old days), with the joke visible in the first 2 seconds and NO long chain of changes. Work only on THIS request, never mix it with other requests. "
-               "The user's own request OVERRIDES the general rules about the star's look and trends: if they ask for a feminine, 'femboy' or any other look/style/dance, do exactly that, playfully:\n" + proposal["text"])
+               "The user's own request OVERRIDES the general rules about the star's look, trends and FRAMING (e.g. if they ask for a wider medium shot so that a dance is visible, use it, keeping the face recognizable): if they ask for a feminine, 'femboy' or any other look/style/dance, do exactly that, playfully:\n" + proposal["text"])
         if proposal.get("reference"):
             req += "\n\nContext about the TikTok link the user shared:\n" + proposal["reference"]
         parts.append(req)
@@ -297,8 +298,16 @@ def make_idea(store, proposal=None, face_desc=""):
     if proposal:
         nums = [int(n) for n in re.findall(r"\b(15|20)\s*(?:secondi|seconds|sec|s)\b", proposal["text"], re.I)]
         want = max(nums) if nums else 0
+    # se la richiesta vieta effetti / finali assurdi, i prompt che li contengono vengono scartati
+    no_fx = bool(proposal and re.search(r"vietato|niente (?:gelatina|effetti|finale)|senza finale|nessun finale", proposal["text"], re.I))
+    FX = re.compile(r"explod|explosion|burst|firework|spark|giant|melt|jelly|gel\b|bubble|liquid|goo|morph|detach|floating head|"
+                    r"zoom|close-up|close up|thermometer|transform|turns into|suddenly|esplo|gelatin|bolle|liquid", re.I)
+
+    def _fx_free(txt):
+        return " ".join(s for s in re.split(r"(?<=[.!?])\s+", txt) if not FX.search(s))
+
     last, hint = None, ""
-    for _ in range(3):
+    for attempt in range(3):
         try:
             raw = _chat(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(parts) + hint}])
             d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
@@ -315,6 +324,13 @@ def make_idea(store, proposal=None, face_desc=""):
                 c = str(d.get(f"clip{k}") or "").strip()
                 if k <= secs // 5 and len(c) >= 40 and not c.startswith("(only"):
                     extra.append(c)
+            if no_fx and (FX.search(clip1) or FX.search(clip2)):
+                if attempt < 2:
+                    hint = ("\n\nIMPORTANT: the user FORBADE special effects and absurd endings. Rewrite clip1 and clip2 as the SAME calm shot "
+                            "continuing: same framing, same slow motion, no explosions, no giant objects, no zoom, no transformation, nothing new appears.")
+                    raise ValueError("effetti vietati nei prompt")
+                clip1 = _fx_free(clip1) or clip1                    # ultimo tentativo: tolgo io le frasi con effetti
+                clip2 = "The same shot continues seamlessly, identical framing and lighting, the same slow relaxed motion repeating. " + _fx_free(clip2)
             secs = 10 + 5 * len(extra)          # niente durate senza le relative clip
             if want and secs < want:
                 hint = (f"\n\nIMPORTANT: the user asked for a {want}-second video. Your answer must have \"seconds\": {want} "

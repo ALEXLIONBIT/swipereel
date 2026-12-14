@@ -184,6 +184,29 @@ async def vote_trendcard(tid: int, request: Request):
     return {"ok": True, "pending": store.count_trendcards()}
 
 
+@app.post("/api/hd/{vid}")
+def request_hd(vid: int):
+    """Tasto Scarica dell'app: crea (con priorita') la versione HD di questo video o foto. L'app poi chiede /api/hd/{id}."""
+    v = store.get(vid)
+    if not v or v["status"] not in ("liked", "pending") or v.get("deleted"):
+        raise HTTPException(404, "non disponibile")
+    if int(v.get("hq") or 0) != 1:
+        store.request_hd(vid)
+    return hd_state(vid)
+
+
+@app.get("/api/hd/{vid}")
+def hd_state(vid: int):
+    v = store.get(vid)
+    if not v:
+        raise HTTPException(404, "non trovato")
+    st = worker.state if hasattr(worker, "state") else {}
+    detail = str(st.get("detail", ""))
+    return {"hq": int(v.get("hq") or 0), "enabled": bool(store.cfg["enabled"]), "phase": st.get("phase", ""),
+            "working": st.get("phase") == "video" and detail.startswith("Alta qualità") and v["title"] in detail,
+            "progress": int(st.get("progress", 0) or 0)}
+
+
 @app.post("/api/liked/delete")
 async def delete_liked(request: Request):
     """Elimina dai preferiti i video scelti (file + miniatura). Il 'mi piace' resta come segnale per l'agente."""

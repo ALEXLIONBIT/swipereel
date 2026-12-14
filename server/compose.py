@@ -41,7 +41,7 @@ def cutout(src, out):
     print(f"cutout {out} frac={m8.mean():.2f} bbox=({xs.min()},{ys.min()},{xs.max()},{ys.max()}) size={w}x{h}")
 
 
-def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), W=576, H=1024):
+def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), mode="video", W=576, H=1024):
     """Incolla testa e collo (senza vestiti) sull'ambiente: il vestito lo decide la gag, non la foto."""
     a = cv2.imread(cut_png, cv2.IMREAD_UNCHANGED)
     h, w = a.shape[:2]
@@ -64,7 +64,7 @@ def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), W=576, H=1024):
     cx = float((xs.min() + xs.max()) / 2)
     # ritaglia la testa e scala: capelli larghi ~70% del fotogramma, in alto al 20%
     top, bottom = y0, int(min(h, cut_y + fade))
-    s = 0.70 * W / hw
+    s = (0.92 if mode == "photo" else 0.70) * W / hw       # nelle foto la testa e' piu' grande
     head = cv2.resize(bgr[top:bottom].astype(np.uint8), None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     hal = cv2.resize(al[top:bottom], None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     bg = cv2.imread(bg_path)
@@ -74,27 +74,34 @@ def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), W=576, H=1024):
     canvas = bg[oy:oy + H, ox:ox + W].astype(np.float32)
     x = int(W / 2 - cx * s)
     y = int(0.20 * H)
+    if mode == "photo":                              # foto: testa in basso, il collo esce dal bordo (nessun busto finto)
+        y = int(H - (cut_y - top) * s + 4)
     hh, hwid = head.shape[:2]
     # busto sagomato: spalle e petto del colore del vestito, cosi' il primo fotogramma ha un corpo e LTX non lo "inventa"
     nb = y + (cut_y - top) * s                      # dove finisce il collo incollato
-    half_neck, sh_y = 0.17 * W, nb + 0.15 * H
-    top_y = nb - 0.015 * H                          # il busto parte sotto il collo, dietro la dissolvenza
-    pts = []
-    for u in np.linspace(0, 1, 40):                 # collo -> spalla: prima ripida, poi in discesa lenta
-        k = 1 - (1 - u) ** 2.2
-        pts.append((W / 2 - (half_neck + k * (0.62 * W - half_neck)), top_y + (u ** 1.5) * (sh_y - top_y)))
-    left = pts + [(-0.1 * W, H + 5)]
-    right = [(W - px, py) for px, py in reversed(pts)]
-    poly = np.array(left[::-1][::-1] + [(W + 0.1 * W, H + 5)] + right, dtype=np.float32)
-    mask = np.zeros((H, W), np.float32)
-    cv2.fillPoly(mask, [poly.astype(np.int32)], 1.0)
-    mask = cv2.GaussianBlur(mask, (0, 0), 2.5)
-    col = np.array(torso_rgb[::-1], np.float32)     # RGB -> BGR
-    yy = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
-    shade = 1.0 - 0.28 * np.clip((yy - nb / H) / 0.35, 0, 1)         # piu' scuro verso il basso
-    tex = cv2.GaussianBlur(np.random.RandomState(1).normal(0, 4, (H, W)).astype(np.float32), (0, 0), 1.2)[:, :, None]
-    torso = np.clip(col[None, None, :] * shade + tex, 0, 255)
-    canvas = canvas * (1 - mask[:, :, None]) + torso * mask[:, :, None]
+    if mode == "photo":
+        torso_rgb = None
+    if torso_rgb is None:
+        half_neck = sh_y = 0
+    half_neck, sh_y = (0.17 * W, nb + 0.15 * H) if torso_rgb is not None else (0, 0)
+    if torso_rgb is not None:
+        top_y = nb - 0.015 * H                          # il busto parte sotto il collo, dietro la dissolvenza
+        pts = []
+        for u in np.linspace(0, 1, 40):                 # collo -> spalla: prima ripida, poi in discesa lenta
+            k = 1 - (1 - u) ** 2.2
+            pts.append((W / 2 - (half_neck + k * (0.62 * W - half_neck)), top_y + (u ** 1.5) * (sh_y - top_y)))
+        left = pts + [(-0.1 * W, H + 5)]
+        right = [(W - px, py) for px, py in reversed(pts)]
+        poly = np.array(left[::-1][::-1] + [(W + 0.1 * W, H + 5)] + right, dtype=np.float32)
+        mask = np.zeros((H, W), np.float32)
+        cv2.fillPoly(mask, [poly.astype(np.int32)], 1.0)
+        mask = cv2.GaussianBlur(mask, (0, 0), 2.5)
+        col = np.array(torso_rgb[::-1], np.float32)     # RGB -> BGR
+        yy = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+        shade = 1.0 - 0.28 * np.clip((yy - nb / H) / 0.35, 0, 1)         # piu' scuro verso il basso
+        tex = cv2.GaussianBlur(np.random.RandomState(1).normal(0, 4, (H, W)).astype(np.float32), (0, 0), 1.2)[:, :, None]
+        torso = np.clip(col[None, None, :] * shade + tex, 0, 255)
+        canvas = canvas * (1 - mask[:, :, None]) + torso * mask[:, :, None]
     X0, Y0, X1, Y1 = max(0, x), max(0, y), min(W, x + hwid), min(H, y + hh)
     sub = head[Y0 - y:Y1 - y, X0 - x:X1 - x].astype(np.float32)
     sa = hal[Y0 - y:Y1 - y, X0 - x:X1 - x][:, :, None]
@@ -108,4 +115,4 @@ if __name__ == "__main__":
         cutout(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "paste":
         rgb = tuple(int(c) for c in sys.argv[5].split(",")) if len(sys.argv) > 5 else (40, 40, 50)
-        paste(sys.argv[2], sys.argv[3], sys.argv[4], rgb)
+        paste(sys.argv[2], sys.argv[3], sys.argv[4], rgb, sys.argv[6] if len(sys.argv) > 6 else "video")

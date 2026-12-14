@@ -14,7 +14,22 @@ UPSCALE_IMG = os.path.join(LTX_TOOLS, "upscale_image.sh")
 MAKE_IMAGE = os.path.join(LTX_TOOLS, "make_image.sh")        # Z-Image Turbo (sfondi)
 COMPOSE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compose.py")
 CUTS = os.path.join(os.path.dirname(FACES), "cutouts")
-CLOSE = " Framing: close-up, the person's face and shoulders fill the frame and stay in sharp focus for the whole clip; the same face throughout, no zoom out."
+CLOSE = (" Framing: medium close-up on the person and the action, handheld; the face stays recognisable and the same throughout. "
+         "The person is busy with the action and looks at what is happening, not posing or smiling at the camera; expression fits the moment.")
+CLOSE_WIDE = (" Framing: medium shot from the thighs up, the whole upper body and arms stay visible and in focus for the whole clip; "
+              "the same face throughout. The top is a long, loose, fully covering shirt or hoodie that reaches the hips: no bare belly or midriff, "
+              "no crop top. Natural realistic motion only: no transparent goo, bubbles, melting or morphing of the body or head.")
+WIDE_WORDS = ("medium shot", "wide shot", "full body", "thighs", "waist up", "mid-shot", "three-quarter")
+
+
+ID_LOCK = (" IDENTITY LOCK: the person keeps EXACTLY the same face, skin tone, eyes, nose and curly dark brown hair as in the first frame of the "
+           "whole video, in every moment of this clip; the face never changes, ages or becomes someone else.")
+
+
+def closing(idea):
+    """Inquadratura finale: stretta di default, larga quando la gag e' un ballo / serve il corpo."""
+    txt = " ".join([idea.get("clip1", ""), idea.get("clip2", "")] + list(idea.get("extra", []))).lower()
+    return CLOSE_WIDE if any(w in txt for w in WIDE_WORDS) else CLOSE
 FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 
 
@@ -172,7 +187,7 @@ class Worker(threading.Thread):
         src = None
         if idea["with_me"]:
             face = random.choice(faces)
-            comp = self.start_frame({"scene": idea["scene"], "torso": idea["torso"]}, face)
+            comp = self.start_frame({"scene": idea["scene"], "torso": idea["torso"], "mode": "photo"}, face)
             if comp != face:
                 src = comp
             else:
@@ -204,7 +219,8 @@ class Worker(threading.Thread):
         dst = os.path.splitext(src)[0] + ("_hd.png" if photo else "_hd.mp4")
         if os.path.exists(dst):
             os.remove(dst)
-        s.think("hd", f"Alta qualità: {v['title']}", "Ti è piaciuto: lo rifaccio in HD (da bozza a 1080p).")
+        s.think("hd", f"Alta qualità: {v['title']}", ("Ti è piaciuto" if v.get("status") == "liked" else "Hai premuto Scarica")
+                + ": lo rifaccio in HD (da bozza a 1080p).")
         self.set("video", f"Alta qualità: {v['title']}", 0)
         try:
             if photo:
@@ -253,7 +269,7 @@ class Worker(threading.Thread):
             if not bg or not os.path.exists(bg):
                 raise RuntimeError("sfondo non generato")
             out = os.path.join(CUTS, f"start_{int(time.time())}.png")
-            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, ",".join(str(c) for c in idea.get("torso", (40, 40, 50)))],
+            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, ",".join(str(c) for c in idea.get("torso", (40, 40, 50))), idea.get("mode", "video")],
                            check=True, capture_output=True, timeout=120)
             s.think("scena", "Preparo il fotogramma di partenza", f"Ambiente: {scene}\nLa tua testa è ritagliata dal muro della foto "
                     "e messa sopra l'ambiente, con un busto sagomato del colore del vestito scelto: così il video parte con un corpo vero.")
@@ -273,9 +289,9 @@ class Worker(threading.Thread):
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
         cmd = [PY, "-I", LONG, "--image", start, "--seconds", str(idea["seconds"]),
                "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
-               "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + CLOSE,
+               "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + closing(idea) + ID_LOCK,
                *[a for c in [idea["clip2"]] + idea["extra"]
-                 for a in ("--part", "Continue seamlessly from the previous shot. " + c + CLOSE)], "--out", out]
+                 for a in ("--part", "Continue seamlessly from the previous shot. " + c + closing(idea) + ID_LOCK)], "--out", out]
         res = self.run_long(cmd, out)
         if res and start != face:
             self.trim_intro(res)

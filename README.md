@@ -77,6 +77,11 @@ PC e telefono devono stare sulla stessa rete (Wi-Fi o VPN come Tailscale). Da fu
 - **Musica**: LTX crea una musica propria nello stile descritto; non può usare una canzone reale.
 - **Faccia**: il video parte da una tua foto come primo fotogramma; la somiglianza può calare nel corso della clip.
 - **Trend TikTok**: TikTok non offre un'API pubblica per i trend, e questo progetto non fa scraping delle sue API interne. Le fonti sono quelle elencate sopra.
+- **Interruttore agente**: verde = acceso, rosso = spento (app e pannello PC).
+- **Scarica**: il tasto ⬇ (e «Guarda e salva» nei preferiti) chiede al PC di creare prima la versione HD, con priorità, e poi la scarica e la salva in galleria. Serve l'agente acceso; se l'HD non riesce si può salvare la bozza.
+- **Squillo**: le domande dell'agente fanno squillare il telefono solo dalle 8 alle 21 e se il Non disturbare è spento. Altrimenti arrivano come notifiche normali.
+- **Swipe**: il gesto si blocca su un asse. Lo scroll verso l'alto è facile e veloce; per votare serve un gesto orizzontale deciso.
+- **Posa ed espressione**: l'agente varia posizione, sguardo ed espressione dei video e non usa sempre il sorriso verso la camera; le richieste di ballo possono avere inquadratura più larga.
 - **Privacy**: foto, video, voti e vocali stanno in `data/` (ignorata da git). Il codice di abbinamento è in `data/studio.db`.
 
 ## Struttura

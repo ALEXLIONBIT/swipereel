@@ -32,6 +32,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
+import android.content.res.ColorStateList;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
@@ -263,9 +264,9 @@ public class MainActivity extends Activity {
         statusTv = text("Collego...", 13, MUT, false);
         bar.addView(statusTv, new LinearLayout.LayoutParams(0, -2, 1f));
         agentSw = new Switch(this);
-        agentSw.setText("Agente ");
-        agentSw.setTextColor(Color.WHITE);
+        paintSwitch(false);
         agentSw.setOnCheckedChangeListener((b, on) -> {
+            paintSwitch(on);
             if (suppressSw) return;
             Api.async(() -> Api.postJson("/api/enabled", "{\"enabled\":" + on + "}"), (r, e) -> {
                 if (e != null) toast("Errore: " + e.getMessage());
@@ -387,6 +388,7 @@ public class MainActivity extends Activity {
             }
             suppressSw = true;
             agentSw.setChecked(j.optBoolean("enabled"));
+            paintSwitch(j.optBoolean("enabled"));
             suppressSw = false;
             JSONObject st = j.optJSONObject("state");
             String ph = st == null ? "" : st.optString("phase");
@@ -535,12 +537,12 @@ public class MainActivity extends Activity {
     boolean onCardTouch(View v, MotionEvent e) {
         final int act = e.getActionMasked();
         Object[] st = (Object[]) v.getTag();
-        if (st == null) { st = new Object[]{0f, 0f, 0L, null, false}; v.setTag(st); }
+        if (st == null) { st = new Object[]{0f, 0f, 0L, null, false, 0}; v.setTag(st); }
         if (busy || current == null) return true;
         float w = Math.max(1, cardHolder.getWidth());
         switch (act) {
             case MotionEvent.ACTION_DOWN:
-                st[0] = e.getRawX(); st[1] = e.getRawY(); st[2] = System.currentTimeMillis(); st[4] = false;
+                st[0] = e.getRawX(); st[1] = e.getRawY(); st[2] = System.currentTimeMillis(); st[4] = false; st[5] = 0;
                 st[3] = VelocityTracker.obtain();
                 ((VelocityTracker) st[3]).addMovement(e);
                 card.animate().cancel();
@@ -550,10 +552,24 @@ public class MainActivity extends Activity {
                 ((VelocityTracker) st[3]).addMovement(e);
                 float dx = e.getRawX() - (float) st[0], dy = e.getRawY() - (float) st[1];
                 if (Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8)) st[4] = true;
+                // Blocco dell'asse: appena capisco la direzione, il gesto resta o solo scroll o solo voto.
+                // Scrollare verso l'alto vince facilmente; per votare il gesto deve essere chiaramente orizzontale.
+                if ((int) st[5] == 0 && (Math.abs(dx) > dp(14) || Math.abs(dy) > dp(14))) {
+                    st[5] = Math.abs(dx) > Math.abs(dy) * 2.2f ? 1 : 2;
+                }
+                if ((int) st[5] == 2) {                          // scroll: segue il dito in verticale, nessun voto
+                    card.setTranslationX(0);
+                    card.setTranslationY(Math.min(0f, dy) * 0.9f);
+                    card.setRotation(0);
+                    stampUp.setAlpha(0f);
+                    stampNo.setAlpha(0f);
+                    return true;
+                }
+                if ((int) st[5] == 0) return true;
                 card.setTranslationX(dx);
-                card.setTranslationY(dy * 0.4f);
+                card.setTranslationY(0);
                 card.setRotation(dx / w * 18f);
-                float a = Math.min(1f, Math.abs(dx) / (w * 0.25f));
+                float a = Math.min(1f, Math.abs(dx) / (w * 0.35f));
                 stampUp.setAlpha(dx > 0 ? a : 0f);
                 stampNo.setAlpha(dx < 0 ? a : 0f);
                 return true;
@@ -570,9 +586,13 @@ public class MainActivity extends Activity {
                 if (!moved && System.currentTimeMillis() - (long) st[2] < 300) { togglePause(); return true; }
                 float dy = e.getRawY() - (float) st[1];
                 float hh = Math.max(1, cardHolder.getHeight());
-                if (Math.abs(dy) > Math.abs(dx) && (dy < -hh * 0.18f || vy < -1200)) { skip(); return true; }   // scroll
-                if (dx > w * 0.28f || vx > 1500) fling(true);
-                else if (dx < -w * 0.28f || vx < -1500) fling(false);
+                int axis = (int) st[5];
+                if (axis == 2) {                                  // scroll: basta un piccolo gesto o un colpetto veloce
+                    if (dy < -hh * 0.07f || vy < -450) skip(); else springBack();
+                    return true;
+                }
+                if (axis == 1 && (dx > w * 0.4f || vx > 2400)) fling(true);          // il voto richiede un gesto deciso
+                else if (axis == 1 && (dx < -w * 0.4f || vx < -2400)) fling(false);
                 else springBack();
                 return true;
             }
@@ -594,7 +614,7 @@ public class MainActivity extends Activity {
         float h = cardHolder.getHeight();
         stampUp.setAlpha(0f);
         stampNo.setAlpha(0f);
-        card.animate().translationY(-h * 1.1f).translationX(0).rotation(0).alpha(0.3f).setDuration(200).withEndAction(() -> {
+        card.animate().translationY(-h * 1.1f).translationX(0).rotation(0).alpha(0.3f).setDuration(120).withEndAction(() -> {
             if (queue.size() > 1) queue.add(queue.remove(0));
             current = null;
             video.stopPlayback();
@@ -754,7 +774,7 @@ public class MainActivity extends Activity {
             f.put("text", text);
             f.put("video_id", String.valueOf(target != null ? target.id : 0));
             f.put("scope", target != null ? "video" : "altro");
-            f.put("info", "app 1.8; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+            f.put("info", "app 1.12; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
                     + "; stato: " + statusTv.getText());
             Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
                 if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
@@ -1184,15 +1204,79 @@ public class MainActivity extends Activity {
                 }).show();
     }
 
-    void saveLiked(int id, String title, boolean photo) {
+    /** Interruttore dell'agente: verde = acceso, rosso = spento. */
+    void paintSwitch(boolean on) {
+        agentSw.setText(on ? "Agente ON " : "Agente OFF ");
+        agentSw.setTextColor(on ? OK : BAD);
+        int[][] st = {{android.R.attr.state_checked}, {}};
+        agentSw.setThumbTintList(new ColorStateList(st, new int[]{OK, BAD}));
+        agentSw.setTrackTintList(new ColorStateList(st, new int[]{0x883DDC84, 0x88FF5D6C}));
+    }
+
+    /** Tasto Scarica: il PC crea la versione HD (in testa alla coda), poi la scarico e la salvo in galleria. */
+    void saveHd(final int id, final boolean photo) {
+        final boolean[] done = {false};
+        final TextView msg = text("Chiedo al PC di creare la versione HD...", 15, Color.WHITE, true);
+        msg.setPadding(dp(8), dp(8), dp(8), dp(4));
+        final TextView sub = text("Può volerci qualche minuto (circa 2 per un video). Resta qui: poi lo scarico e lo salvo da solo.", 12, MUT, false);
+        sub.setPadding(dp(8), 0, dp(8), dp(8));
+        final android.widget.ProgressBar pb = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setIndeterminate(true);
+        LinearLayout l = vbox();
+        l.setPadding(dp(16), dp(8), dp(16), dp(8));
+        l.addView(msg);
+        l.addView(pb, new LinearLayout.LayoutParams(-1, dp(8)));
+        l.addView(sub);
+        final AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("✨ Creo la versione HD").setView(l)
+                .setNegativeButton("Annulla", (d, w) -> done[0] = true)
+                .setNeutralButton("Scarica la bozza", null).create();
+        dlg.setCancelable(false);
+        dlg.show();
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            done[0] = true; dlg.dismiss(); fetchAndSave(id, photo, true);
+        });
+        final long t0 = System.currentTimeMillis();
+        final Runnable[] poll = new Runnable[1];
+        poll[0] = () -> {
+            if (done[0]) return;
+            Api.async(() -> new JSONObject(Api.get("/api/hd/" + id)), (j, e) -> {
+                if (done[0]) return;
+                if (e != null) { msg.setText("PC non raggiungibile, riprovo..."); ui.postDelayed(poll[0], 4000); return; }
+                int hq = j.optInt("hq");
+                if (hq == 1) { done[0] = true; dlg.dismiss(); fetchAndSave(id, photo, false); return; }
+                if (hq == -1) { done[0] = true; dlg.dismiss(); toast("HD non riuscito: salvo la bozza"); fetchAndSave(id, photo, true); return; }
+                if (!j.optBoolean("enabled", true)) {
+                    done[0] = true; dlg.dismiss();
+                    new AlertDialog.Builder(this, DIALOG).setTitle("L'agente è spento")
+                            .setMessage("Con l'agente spento il PC non crea l'HD. Accendi l'agente e riprova, oppure scarica subito la bozza.")
+                            .setNegativeButton("Annulla", null)
+                            .setPositiveButton("Scarica la bozza", (d, w) -> fetchAndSave(id, photo, true)).show();
+                    return;
+                }
+                msg.setText(j.optBoolean("working") ? "Creo l'HD: " + j.optInt("progress") + "%" : "In attesa: il PC sta finendo un altro lavoro...");
+                if (System.currentTimeMillis() - t0 > 20 * 60 * 1000) {
+                    done[0] = true; dlg.dismiss(); toast("Ci mette troppo: salvo la bozza"); fetchAndSave(id, photo, true); return;
+                }
+                ui.postDelayed(poll[0], 3000);
+            });
+        };
+        Api.async(() -> new JSONObject(Api.postJson("/api/hd/" + id, "{}")), (j, e) -> {
+            if (done[0]) return;
+            if (e != null) { done[0] = true; dlg.dismiss(); toast("Errore: " + e.getMessage()); return; }
+            poll[0].run();
+        });
+    }
+
+    void fetchAndSave(final int id, final boolean photo, final boolean draft) {
         toast("Scarico...");
         Api.async(() -> {
-            File f = new File(getCacheDir(), "liked" + id + (photo ? ".png" : ".mp4"));
+            File f = new File(getCacheDir(), (draft ? "dl" : "hd") + id + (photo ? ".png" : ".mp4"));
+            f.delete();
             Api.download("/api/video/" + id, f);
             return photo ? savePhotoToGallery(f, "AITikTok_" + id) : saveToGallery(f, "AITikTok_" + id);
         }, (uri, e) -> {
             if (e != null) { toast("Errore: " + e.getMessage()); return; }
-            toast(photo ? "Salvata in Immagini/AITikTok" : "Salvato in Filmati/AITikTok");
+            toast((draft ? "Bozza salvata in " : "HD salvato in ") + (photo ? "Immagini/AITikTok" : "Filmati/AITikTok"));
             try {
                 Intent v = new Intent(Intent.ACTION_VIEW);
                 v.setDataAndType(uri, photo ? "image/png" : "video/mp4");
@@ -1202,13 +1286,13 @@ public class MainActivity extends Activity {
         });
     }
 
+    void saveLiked(int id, String title, boolean photo) {
+        saveHd(id, photo);
+    }
+
     void saveCurrent() {
-        if (current == null || current.file == null) { toast("Nessun video da salvare"); return; }
-        final File f = current.file;
-        final int id = current.id;
-        final boolean ph = current.photo;
-        Api.async(() -> ph ? savePhotoToGallery(f, "AITikTok_" + id) : saveToGallery(f, "AITikTok_" + id), (uri, e) ->
-                toast(e == null ? "Salvato in Filmati/AITikTok" : "Errore: " + e.getMessage()));
+        if (current == null || current.trend) { toast("Nessun video da salvare"); return; }
+        saveHd(current.id, current.photo);
     }
 
     Uri saveToGallery(File f, String name) throws IOException {

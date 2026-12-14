@@ -148,7 +148,22 @@ class Store:
             self.db.commit()
 
     # --- bozze -> alta qualita': solo i video piaciuti vengono rifatti in HD ---------------------
+    def request_hd(self, vid):
+        """Dal tasto Scarica: questo elemento passa in testa alla coda dell'HD (e se un HD precedente era fallito, riprova)."""
+        with self.lock:
+            self.db.execute("UPDATE videos SET hq=0 WHERE id=? AND COALESCE(hq,0)=-1", (vid,))
+            self.db.commit()
+        self.kv_set("hq_first", str(vid))
+
     def next_hq(self):
+        first = self.kv_get("hq_first", "")
+        if first:
+            with self.lock:
+                r = self.db.execute("SELECT * FROM videos WHERE id=? AND COALESCE(hq,0)=0 AND COALESCE(deleted,0)=0 "
+                                    "AND status IN ('liked','pending') AND file IS NOT NULL", (int(first),)).fetchone()
+            if r:
+                return dict(r)
+            self.kv_set("hq_first", "")
         with self.lock:
             r = self.db.execute("SELECT * FROM videos WHERE status='liked' AND COALESCE(hq,0)=0 AND COALESCE(deleted,0)=0 ORDER BY voted LIMIT 1").fetchone()
         return dict(r) if r else None
@@ -230,8 +245,15 @@ class Store:
             return cur.lastrowid
 
     def next_proposal(self):
+        first = self.kv_get("prop_first", "")
         with self.lock:
-            r = self.db.execute("SELECT * FROM proposals WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
+            r = None
+            for pid in [x for x in first.split(",") if x.strip().isdigit()]:
+                r = self.db.execute("SELECT * FROM proposals WHERE id=? AND status='pending'", (int(pid),)).fetchone()
+                if r:
+                    break
+            if not r:
+                r = self.db.execute("SELECT * FROM proposals WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
         return dict(r) if r else None
 
     def finish_proposal(self, pid, video_id=None, status="done"):

@@ -24,7 +24,7 @@ import java.util.Set;
  * Se non rispondi non succede niente di male: l'agente va avanti da solo.
  */
 public class WatchService extends Service {
-    static final String CH_WATCH = "watch", CH_ASK = "ask_ring", CH_NEW = "new_video";
+    static final String CH_WATCH = "watch", CH_ASK = "ask_ring2", CH_NEW = "new_video";
     private volatile boolean running;
     private Thread thread;
 
@@ -33,11 +33,13 @@ public class WatchService extends Service {
     @Override public int onStartCommand(Intent i, int flags, int startId) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CH_WATCH, "In ascolto", NotificationManager.IMPORTANCE_MIN));
+        nm.deleteNotificationChannel("ask_ring");     // vecchio canale: usava il tipo "chiamata" che passa anche col Non disturbare
         NotificationChannel ask = new NotificationChannel(CH_ASK, "Domande dell'agente (squillo)", NotificationManager.IMPORTANCE_HIGH);
         ask.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
         ask.enableVibration(true);
         ask.setVibrationPattern(new long[]{0, 600, 300, 600, 300, 600});
+        ask.setBypassDnd(false);
         ask.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(ask);
         nm.createNotificationChannel(new NotificationChannel(CH_NEW, "Video nuovi", NotificationManager.IMPORTANCE_DEFAULT));
@@ -114,11 +116,27 @@ public class WatchService extends Service {
         }
     }
 
-    /** Suoneria ripetuta (FLAG_INSISTENT) per al massimo un minuto: poi smette da sola. */
+    /** Niente squillo dalle 21 alle 8 e quando e' attivo Non disturbare: solo notifiche normali. */
+    boolean quietHours() {
+        int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        if (h >= 21 || h < 8) return true;
+        // Non disturbare (o altra modalita' di silenzio) acceso: niente squillo, solo notifica normale
+        return getSystemService(NotificationManager.class).getCurrentInterruptionFilter() != NotificationManager.INTERRUPTION_FILTER_ALL;
+    }
+
+    /** Suoneria ripetuta (FLAG_INSISTENT) per al massimo un minuto: poi smette da sola.
+     *  Di notte (21-8) invece e' una notifica normale, senza squillo. */
     private void ring(int id, String title, String text) {
+        if (quietHours()) {
+            Notification q = new Notification.Builder(this, CH_NEW).setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle(title).setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
+                    .setAutoCancel(true).setContentIntent(open()).build();
+            getSystemService(NotificationManager.class).notify(id, q);
+            return;
+        }
         Notification n = new Notification.Builder(this, CH_ASK).setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title).setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
-                .setCategory(Notification.CATEGORY_CALL).setAutoCancel(true).setTimeoutAfter(60000)
+                .setCategory(Notification.CATEGORY_RECOMMENDATION).setAutoCancel(true).setTimeoutAfter(60000)
                 .setContentIntent(open()).build();
         n.flags |= Notification.FLAG_INSISTENT;
         getSystemService(NotificationManager.class).notify(id, n);
