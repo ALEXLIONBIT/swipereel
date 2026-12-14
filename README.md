@@ -18,6 +18,7 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 - **🧠 Thinking**: cosa pensa e cosa fa l'agente in diretta (fase attuale, idea con il suo «perché» in prima persona, scene scritte per LTX, profilo dei tuoi gusti, errori). Tocca una scheda per leggerla tutta.
 - **❤️ Galleria dei preferiti**: i video salvati in una griglia con le miniature; tocca per guardarli, salvarli nella galleria del telefono o farli modificare dall'AI.
 - **Bozze e HD**: ogni video nasce come bozza (veloce). Solo se lo metti 👍 viene rifatto in alta qualità (1080p, Real-ESRGAN) in background.
+- **Durata variabile**: di base 10 secondi (2 clip da 5 s). Se l'idea è complicata, o la proposta chiede un video più lungo, l'agente sceglie 15 o 20 secondi (3 o 4 clip in catena). Più lungo significa più tempo di generazione e di HD.
 - **Foto assurde**: ogni tanto, al posto del video, una foto folle (una mucca in ufficio, un rinoceronte volante) generata con Z-Image. Si giudicano nello stesso swipe; la quota si regola con `photo_share`.
 - **Schede trend, balli e musica**: l'agente le elenca e ti chiede «ti piace?» nello stesso swipe, con un'anteprima del ritmo (sintetizzata: stile e tempo, non la canzone originale). Le risposte guidano le idee. Se non rispondi, le schede scadono dopo 2 ore e l'agente va avanti da solo.
 - **🔔 Squillo**: un servizio in background ti fa suonare il telefono (suoneria ripetuta fino a 1 minuto) quando c'è una domanda nuova, anche con l'app chiusa; per i video nuovi c'è una notifica normale. Serve essere sulla stessa rete del PC.

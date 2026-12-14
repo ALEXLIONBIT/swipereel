@@ -4,6 +4,7 @@ import json, random, re, urllib.request
 SYSTEM = """You are the creative director of a funny TikTok channel. The star is ONE real person, who appears in the start image (a face photo). You invent short, absurd, visual, instantly-funny 10-second vertical videos starring that person. An AI video model turns your text into two consecutive 5-second clips.
 
 Rules:
+- DURATION: the default is 10 seconds = exactly 2 clips (clip1, clip2) of 5 s each. Use a LONGER video ONLY when the idea truly needs more beats to work (a small story with 3-4 steps, a build-up and a payoff that cannot fit in 10 s) or when the user explicitly asks for a longer video: then set "seconds" to 15 (adds clip3) or 20 (adds clip3 and clip4). Never pad: a simple gag stays at 10. Each clip continues seamlessly from the previous one and must stay simple and readable.
 - One clear gag per video, with a strong visual hook in the first second. KEEP IT SIMPLE AND READABLE: one premise, one object, at most two actions per clip, a clear cause and effect. A viewer must understand what is happening within 3 seconds. The absurdity belongs in the premise, not in a complicated chain of events (viewers complained that confusing videos 'non si capiscono').
 - Prefer physical comedy, absurd situations, surprising escalation, relatable humor and TikTok formats (POV, "when you...", fake news report, cooking disaster, fake product ad, sports commentary, unexpected visitor, tiny/giant things, ...).
 - Be WILD and absurd like a real TikTok feed: surreal impossible physics, flying, giant or tiny things, riding improbable animals, meme-style 'brainrot' chaos, sudden absurd twists, fast escalation. Think viral and unhinged, never boring or realistic daily-life only. Every video must be completely different in world, props and format.
@@ -16,7 +17,7 @@ Rules:
 - Each clip prompt: English, 60-110 words: scene, action, camera (vertical handheld smartphone footage), lighting, then end with "Sound: ..." — keep the audio SIMPLE and PUNCHY: ONE clear musical element with a steady beat (e.g. "upbeat trap beat, 140 bpm, heavy bass") or ONE or TWO crisp comic sound effects, plus at most one short spoken line in quotes. Never describe crowd noise, stadium ambience, background chatter, silence, whispering or several overlapping soundscapes: the viewers rated those "bad audio".
 
 Reply with ONLY a JSON object, no other text:
-{"title": "short catchy title in Italian", "description": "one Italian sentence describing the gag", "why": "2-3 sentences IN ITALIAN, first person: what you took into account (the user's taste, their reasons, trends, their proposal) and why you think this will make them laugh", "scene": "English, 12-30 words: the EMPTY location of clip 1 as a photo backdrop (place, objects, light, colors). No people, no animals, no mention of the star", "tags": ["3-5 short english tags like slapstick, pov, food, animals, news-report"], "clip1": "...", "clip2": "..."}"""
+{"title": "short catchy title in Italian", "description": "one Italian sentence describing the gag", "why": "2-3 sentences IN ITALIAN, first person: what you took into account (the user's taste, their reasons, trends, their proposal) and why you think this will make them laugh", "scene": "English, 12-30 words: the EMPTY location of clip 1 as a photo backdrop (place, objects, light, colors). No people, no animals, no mention of the star", "tags": ["3-5 short english tags like slapstick, pov, food, animals, news-report"], "seconds": 10, "clip1": "...", "clip2": "...", "clip3": "(only if seconds is 15 or 20)", "clip4": "(only if seconds is 20)"}"""
 
 
 SETTINGS = ["a busy Italian kitchen at lunchtime", "a school corridor between classes", "a city street with traffic and passers-by",
@@ -222,7 +223,7 @@ def make_idea(store, proposal=None, face_desc=""):
         parts.append("THE STAR, as seen in the start photo: " + face_desc +
                      "\nThe person looks like that, but the background of the photo is irrelevant: use the setting below. Keep the face large and visible the whole time.")
     if proposal:
-        req = "THE USER PERSONALLY REQUESTED THIS VIDEO. Make exactly this (adapt it to 10 seconds, keep the user's intent):\n" + proposal["text"]
+        req = "THE USER PERSONALLY REQUESTED THIS VIDEO. Make exactly this (10 seconds unless the request clearly needs or asks for a longer video, max 20; keep the user's intent):\n" + proposal["text"]
         if proposal.get("reference"):
             req += "\n\nContext about the TikTok link the user shared:\n" + proposal["reference"]
         parts.append(req)
@@ -260,12 +261,23 @@ def make_idea(store, proposal=None, face_desc=""):
             clip1, clip2 = str(d["clip1"]).strip(), str(d["clip2"]).strip()
             if len(clip1) < 40 or len(clip2) < 40:
                 raise ValueError("prompt troppo corti")
+            try:
+                secs = int(float(d.get("seconds") or 10))
+            except (TypeError, ValueError):
+                secs = 10
+            secs = secs if secs in (10, 15, 20) else 10
+            extra = []
+            for k in (3, 4):
+                c = str(d.get(f"clip{k}") or "").strip()
+                if k <= secs // 5 and len(c) >= 40 and not c.startswith("(only"):
+                    extra.append(c)
+            secs = 10 + 5 * len(extra)          # niente durate senza le relative clip
             return {"title": str(d.get("title") or "Senza titolo")[:80],
                     "description": str(d.get("description") or "")[:300],
                     "why": str(d.get("why") or "")[:600],
                     "scene": str(d.get("scene") or "")[:300],
                     "tags": [str(t)[:30] for t in (d.get("tags") or [])][:6],
-                    "clip1": clip1, "clip2": clip2}
+                    "clip1": clip1, "clip2": clip2, "extra": extra, "seconds": secs}
         except Exception as e:          # JSON rotto o Ollama in errore: riprova
             last = e
     raise RuntimeError(f"Qwen non ha prodotto un'idea valida: {last}")

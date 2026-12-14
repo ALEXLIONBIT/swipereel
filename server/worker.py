@@ -117,7 +117,9 @@ class Worker(threading.Thread):
         s.log(f"Idea{' (tua proposta)' if prop else ''}: {idea['title']}")
         s.think("idea", ("Ho letto la tua proposta e ne ho fatto: " if prop else "Nuova idea: ") + idea["title"],
                 (idea["why"] + "\n\n" if idea.get("why") else "") + idea["description"] +
+                (f"\n\n⏱️ Durata: {idea['seconds']} secondi" if idea["seconds"] != 10 else "") +
                 "\n\n🎬 Scena 1: " + idea["clip1"] + "\n\n🎬 Scena 2: " + idea["clip2"] +
+                "".join(f"\n\n🎬 Scena {i}: {c}" for i, c in enumerate(idea["extra"], 3)) +
                 "\n\n#" + " #".join(idea["tags"]))
         if not cfg["enabled"]:
             return
@@ -126,7 +128,8 @@ class Worker(threading.Thread):
         out = self.render(idea, face)
         if out is None:         # spento a meta' lavoro
             return
-        vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["clip1"], idea["clip2"], out)
+        vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["clip1"],
+                          "\n\n".join([idea["clip2"]] + idea["extra"]), out)
         if prop:
             s.finish_proposal(prop["id"], vid)
         s.log(f"Video #{vid} pronto: {idea['title']}")
@@ -237,13 +240,14 @@ class Worker(threading.Thread):
         if not self.store.cfg["enabled"]:
             return None
         self.store.think("render", "Passo a LTX: genero il video",
-                         f"Foto usata: {os.path.basename(face)}{' (composta con la scena)' if start != face else ''}\nDurata: {cfg['seconds']} s, {cfg['width']}x{cfg['height']}. "
+                         f"Foto usata: {os.path.basename(face)}{' (composta con la scena)' if start != face else ''}\nDurata: {idea['seconds']} s, {cfg['width']}x{cfg['height']}. "
                          "Scarico Qwen dalla GPU e accendo ComfyUI.")
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
-        cmd = [PY, "-I", LONG, "--image", start, "--seconds", str(cfg["seconds"]),
+        cmd = [PY, "-I", LONG, "--image", start, "--seconds", str(idea["seconds"]),
                "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
                "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + CLOSE,
-               "--part", "Continue seamlessly from the previous shot. " + idea["clip2"] + CLOSE, "--out", out]
+               *[a for c in [idea["clip2"]] + idea["extra"]
+                 for a in ("--part", "Continue seamlessly from the previous shot. " + c + CLOSE)], "--out", out]
         return self.run_long(cmd, out)
 
     # -- montaggio di un video esistente --------------------------------------------------------
