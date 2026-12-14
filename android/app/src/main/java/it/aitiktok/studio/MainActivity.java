@@ -594,7 +594,7 @@ public class MainActivity extends Activity {
             Map<String, String> f = new HashMap<>();
             f.put("text", text);
             f.put("video_id", String.valueOf(watching != null ? watching.id : 0));
-            f.put("info", "app 1.1; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+            f.put("info", "app 1.3; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
                     + "; stato: " + statusTv.getText());
             Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
                 if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
@@ -876,14 +876,61 @@ public class MainActivity extends Activity {
         Api.async(() -> new JSONArray(Api.get("/api/liked")), (arr, e) -> {
             if (e != null) { toast("Errore: " + e.getMessage()); return; }
             if (arr.length() == 0) { toast("Ancora nessun preferito: scorri a destra i video che ti piacciono"); return; }
-            String[] names = new String[arr.length()];
-            int[] ids = new int[arr.length()];
+            ScrollView sv = new ScrollView(this);
+            LinearLayout grid = vbox();
+            grid.setPadding(dp(6), dp(4), dp(6), dp(8));
+            sv.addView(grid);
+            AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("❤️ I tuoi preferiti (" + arr.length() + ")")
+                    .setView(sv).setPositiveButton("Chiudi", null).create();
+            final int cols = 3;
+            LinearLayout row = null;
             for (int i = 0; i < arr.length(); i++) {
-                names[i] = arr.optJSONObject(i).optString("title");
-                ids[i] = arr.optJSONObject(i).optInt("id");
+                if (i % cols == 0) {
+                    row = hbox();
+                    grid.addView(row, new LinearLayout.LayoutParams(-1, -2));
+                }
+                final JSONObject o = arr.optJSONObject(i);
+                final int id = o.optInt("id");
+                final String title = o.optString("title");
+                FrameLayout cell = new FrameLayout(this);
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, dp(170), 1f);
+                cp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                cell.setLayoutParams(cp);
+                cell.setBackground(rounded(CARD, 10));
+                android.widget.ImageView img = new android.widget.ImageView(this);
+                img.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                cell.addView(img, new FrameLayout.LayoutParams(-1, -1));
+                TextView cap = text(title, 11, Color.WHITE, true);
+                cap.setPadding(dp(6), dp(14), dp(6), dp(6));
+                cap.setMaxLines(2);
+                cap.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                cap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xCC000000}));
+                cell.addView(cap, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+                cell.setOnClickListener(v -> likedActions(id, title));
+                row.addView(cell);
+                loadThumb(id, img);
+                if (i == arr.length() - 1) {                    // completa l'ultima riga con celle vuote
+                    for (int k = (i % cols) + 1; k < cols; k++) {
+                        View sp = new View(this);
+                        sp.setLayoutParams(new LinearLayout.LayoutParams(0, dp(170), 1f));
+                        row.addView(sp);
+                    }
+                }
             }
-            new AlertDialog.Builder(this, DIALOG).setTitle("❤️ I tuoi preferiti (" + names.length + ")")
-                    .setItems(names, (d, which) -> likedActions(ids[which], names[which])).show();
+            dlg.show();
+        });
+    }
+
+    /** Miniatura dal server, tenuta in cache sul telefono. */
+    void loadThumb(int id, android.widget.ImageView img) {
+        File f = new File(getCacheDir(), "thumb" + id + ".jpg");
+        Api.async(() -> {
+            if (!f.exists() || f.length() == 0) Api.download("/api/thumb/" + id, f);
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inSampleSize = 1;
+            return android.graphics.BitmapFactory.decodeFile(f.getPath(), o);
+        }, (bmp, e) -> {
+            if (e == null && bmp != null) img.setImageBitmap(bmp);
         });
     }
 

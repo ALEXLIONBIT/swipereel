@@ -32,6 +32,7 @@ async def lifespan(app):
     worker.start()
     yield
 
+THUMBS = os.path.join(DATA, "thumbs")
 app = FastAPI(lifespan=lifespan)
 
 
@@ -174,6 +175,22 @@ def video(vid: int):
     if not v or not v["file"] or not os.path.exists(v["file"]):
         raise HTTPException(404)
     return FileResponse(v["file"], media_type="video/mp4")
+
+
+@app.get("/api/thumb/{vid}")
+def thumb(vid: int):
+    """Miniatura del video (un fotogramma a ~1 secondo), per la galleria dei preferiti."""
+    v = store.get(vid)
+    if not v or not v["file"] or not os.path.exists(v["file"]):
+        raise HTTPException(404)
+    os.makedirs(THUMBS, exist_ok=True)
+    out = os.path.join(THUMBS, f"{vid}.jpg")
+    if not os.path.exists(out):
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "1", "-i", v["file"], "-frames:v", "1",
+                            "-vf", "scale=360:-2", "-q:v", "4", out], capture_output=True, timeout=60)
+        if r.returncode != 0 or not os.path.exists(out):
+            raise HTTPException(500, "miniatura non creata")
+    return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/api/reasons")
