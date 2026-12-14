@@ -245,7 +245,8 @@ def make_idea(store, proposal=None, face_desc=""):
         parts.append("THE STAR, as seen in the start photo: " + face_desc +
                      "\nThe person looks like that, but the background of the photo is irrelevant: use the setting below. Keep the face large and visible the whole time.")
     if proposal:
-        req = "THE USER PERSONALLY REQUESTED THIS VIDEO. Make exactly this (10 seconds unless the request clearly needs or asks for a longer video, max 20; keep the user's intent):\n" + proposal["text"]
+        req = ("THE USER PERSONALLY REQUESTED THIS VIDEO. Make exactly this (10 seconds unless the request clearly needs or asks for a longer video, max 20; keep the user's intent). "
+               "The user's own request OVERRIDES the general rules about the star's look and trends: if they ask for a feminine, 'femboy' or any other look/style/dance, do exactly that, playfully:\n" + proposal["text"])
         if proposal.get("reference"):
             req += "\n\nContext about the TikTok link the user shared:\n" + proposal["reference"]
         parts.append(req)
