@@ -50,7 +50,7 @@ COMFY_PY=/percorso/comfyui-venv/bin/python
 
 ## Collegare il telefono
 
-1. Installa `SwipeReel.apk` sul telefono (o con `adb install -r SwipeReel.apk`).
+1. Installa `SwipeReel.apk` sul telefono: scaricalo dalla pagina **Releases** del repository (serve accedere a GitHub, il repo è privato) oppure compilalo con `./install.sh --apk`. Da PC: `adb install -r SwipeReel.apk`.
 2. Apri `http://localhost:8787` sul PC: lì vedi indirizzo, codice e QR.
 3. Nell'app inserisci indirizzo e codice (oppure scansiona il QR con la fotocamera: si apre l'app già collegata).
 4. Carica almeno una tua foto frontale nel pannello e accendi l'**Agente**.
