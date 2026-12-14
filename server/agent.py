@@ -174,10 +174,11 @@ Rules:
 - ONE clear subject, ONE joke, vertical 9:16 composition, photographic look, vivid colors, natural light, shallow depth of field.
 - No text or captions inside the image, no real celebrities or politicians, no nudity, no gore.
 - Every photo must be completely different in subject and setting from the recent ones.
-Reply with ONLY a JSON object: {"title": "short catchy title in Italian", "description": "one Italian sentence: what the photo shows", "why": "1-2 sentences IN ITALIAN, first person: why you think this will make them laugh", "tags": ["3 short english tags"], "prompt": "English image-generation prompt, 40-80 words: subject, action, setting, camera, light, 'photorealistic vertical photo'"}"""
+- WITH THE VIEWER IN IT: if the viewer's request says "con me"/"io" (or you decide so), set "with_me": true. Then the viewer's own head is pasted into the foreground (centre of the frame, head and shoulders, big) on top of a BACKDROP image that you describe in "scene": the absurd place and objects only (e.g. a huge rocket standing on the moon, craters, Earth in the sky), with NOBODY in it and an open uncluttered centre of the frame. The viewer is a young MAN; clothes are ALWAYS covering and playful (e.g. a white astronaut suit); pick the colour of the clothes in "torso" as [r,g,b]. For "with_me": false use "prompt" as usual and leave "scene" empty.
+Reply with ONLY a JSON object: {"title": "short catchy title in Italian", "description": "one Italian sentence: what the photo shows (masculine forms if it shows the viewer)", "why": "1-2 sentences IN ITALIAN, first person: why you think this will make them laugh", "tags": ["3 short english tags"], "with_me": false, "scene": "(only if with_me) English backdrop description, 15-40 words, no people", "torso": [255, 255, 255], "prompt": "English image-generation prompt, 40-80 words: subject, action, setting, camera, light, 'photorealistic vertical photo' (when with_me, a short description of the backdrop)"}"""
 
 
-def make_photo_idea(store):
+def make_photo_idea(store, proposal=None, can_use_face=True):
     cfg = store.cfg
     parts = []
     if store.kv_get("profile"):
@@ -191,7 +192,11 @@ def make_photo_idea(store):
     if cfg.get("notes"):
         parts.append("Extra instructions from the viewer:\n" + cfg["notes"])
     parts.append("Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(20)))
-    parts.append("Invent a NEW absurd photo now. JSON only.")
+    if proposal:
+        parts.append("THE VIEWER PERSONALLY REQUESTED THIS PHOTO, make exactly this (their request overrides the general rules about the star's look, never the rule about covering clothes):\n" + proposal["text"])
+    if not can_use_face:
+        parts.append("The viewer's face is NOT available: set with_me to false.")
+    parts.append("Make the photo now. JSON only." if proposal else "Invent a NEW absurd photo now. JSON only.")
     last = None
     for _ in range(3):
         try:
@@ -200,7 +205,15 @@ def make_photo_idea(store):
             prompt = str(d["prompt"]).strip()
             if len(prompt) < 30:
                 raise ValueError("prompt troppo corto")
-            return {"title": str(d.get("title") or "Foto assurda")[:80], "description": str(d.get("description") or "")[:300],
+            with_me = bool(d.get("with_me")) and can_use_face and len(str(d.get("scene") or "")) >= 15
+            try:
+                torso = tuple(max(0, min(255, int(c))) for c in d["torso"])[:3]
+                if len(torso) != 3:
+                    raise ValueError
+            except Exception:
+                torso = random.choice(list(OUTFIT_RGB.values()))
+            return {"with_me": with_me, "scene": str(d.get("scene") or "")[:300], "torso": torso,
+                    "title": str(d.get("title") or "Foto assurda")[:80], "description": str(d.get("description") or "")[:300],
                     "why": str(d.get("why") or "")[:500], "tags": [str(x)[:30] for x in (d.get("tags") or [])][:5], "prompt": prompt}
         except Exception as e:
             last = e

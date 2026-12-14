@@ -1,5 +1,5 @@
 """Il ciclo che non si ferma mai: idea (Qwen) -> video (LTX) -> coda da giudicare. Si comanda con cfg['enabled']."""
-import contextlib, glob, json, os, random, shutil, signal, subprocess, threading, time, urllib.request
+import contextlib, glob, json, os, random, re, shutil, signal, subprocess, threading, time, urllib.request
 
 import agent
 import trends
@@ -100,6 +100,8 @@ class Worker(threading.Thread):
                 return self.edit_proposal(prop)
             s.finish_proposal(prop["id"], status="failed")
             raise RuntimeError("Il video da modificare non esiste piu'")
+        if prop and not prop.get("source") and self.wants_photo(prop["text"]):
+            return self.make_photo(prop)            # la tua proposta chiede una foto/immagine
         if not prop and random.random() < s.cfg.get("photo_share", 0.3):       # ogni tanto una FOTO assurda invece del video
             return self.make_photo()
         face = random.choice(self.faces())      # la stessa foto per l'idea e per il video
@@ -144,25 +146,49 @@ class Worker(threading.Thread):
         except Exception:
             pass
 
-    def make_photo(self):
-        """Foto assurda (mucche in ufficio, rinoceronti volanti...): Z-Image Turbo, ~15 s. Bozza ora, HD solo se ti piace."""
+    @staticmethod
+    def wants_photo(text):
+        t = text.lower()
+        return bool(re.search(r"\b(immagin\w*|foto\w*|photo\w*|image\w*|picture\w*)\b", t)) and not re.search(r"\bvideo\b", t)
+
+    def make_photo(self, prop=None):
+        """Foto assurda (mucche in ufficio, rinoceronti volanti, te sulla luna...): Z-Image Turbo, ~15 s.
+        Con 'with_me' la TUA testa viene incollata sopra lo sfondo assurdo, come nel fotogramma di partenza dei video.
+        Bozza ora, HD solo se ti piace."""
         s = self.store
-        idea = agent.make_photo_idea(s)
+        faces = self.faces()
+        try:
+            idea = agent.make_photo_idea(s, prop, can_use_face=bool(faces))
+        except Exception:
+            if prop:
+                s.finish_proposal(prop["id"], status="failed")
+            raise
         s.log(f"Foto: {idea['title']}")
         s.think("foto", "Nuova foto assurda: " + idea["title"],
                 (idea["why"] + "\n\n" if idea["why"] else "") + idea["description"] + "\n\n🖼️ Prompt: " + idea["prompt"])
         if not s.cfg["enabled"]:
             return
         self.set("video", "Genero la foto...", 30)
-        prefix = f"images/swipereel_p{int(time.time())}"
-        r = subprocess.run([MAKE_IMAGE, "--prompt", idea["prompt"], "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
-                           capture_output=True, text=True, timeout=1500)
-        src = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
-        if not src or not os.path.exists(src):
-            raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
+        src = None
+        if idea["with_me"]:
+            face = random.choice(faces)
+            comp = self.start_frame({"scene": idea["scene"], "torso": idea["torso"]}, face)
+            if comp != face:
+                src = comp
+            else:
+                s.log("Foto con te: composizione non riuscita, la faccio senza di te")
+        if not src:
+            prefix = f"images/swipereel_p{int(time.time())}"
+            r = subprocess.run([MAKE_IMAGE, "--prompt", idea["prompt"], "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
+                               capture_output=True, text=True, timeout=1500)
+            src = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
+            if not src or not os.path.exists(src):
+                raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
         out = os.path.join(VIDEOS, f"p_{int(time.time())}.png")
         shutil.copy(src, out)
         vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["prompt"], "", out, kind="photo")
+        if prop:
+            s.finish_proposal(prop["id"], vid)
         s.log(f"Foto #{vid} pronta: {idea['title']}")
         s.think("video", f"Foto pronta: {idea['title']}", "È in coda sul telefono, aspetta il tuo giudizio.")
         self.errors = 0
@@ -219,7 +245,8 @@ class Worker(threading.Thread):
                     raise RuntimeError(f"ritaglio non affidabile ({r.stderr.strip()[-80:] or frac})")
             self.set("idea", "Genero lo sfondo della scena...")
             prefix = f"images/swipereel_{int(time.time())}"
-            r = subprocess.run([MAKE_IMAGE, "--prompt", scene + ", empty room with nobody in it, no people, no hands, no phone, vertical photo, natural light, "
+            r = subprocess.run([MAKE_IMAGE, "--prompt", scene + (", empty room with nobody in it" if re.search(r"room|kitchen|office|shop|store|bath|class|studio|garage|lab|bar\b|house|hall", scene, re.I)
+                                       else ", empty place with nobody in it") + ", no people, no hands, no phone, vertical photo, natural light, "
                                 "shallow depth of field, detailed", "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
                                capture_output=True, text=True, timeout=1200)
             bg = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
