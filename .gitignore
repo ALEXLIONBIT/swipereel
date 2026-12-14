@@ -1,0 +1,9 @@
+data/
+venv/
+android/.gradle/
+android/build/
+android/app/build/
+__pycache__/
+local.properties
+*.apk
+*.part

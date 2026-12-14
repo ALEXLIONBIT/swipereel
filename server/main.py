@@ -1,0 +1,322 @@
+"""Server PC: API per telefono e pannello PC. Avvio: ./run.sh  ->  http://localhost:8787"""
+import contextlib, hmac, io, json, os, re, shutil, subprocess, threading, time
+
+import qrcode
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from PIL import Image
+
+import stt
+import trends
+from store import DATA, FACES, LIKED, ROOT, Store
+from worker import Worker
+
+store = Store()
+worker = Worker(store)
+REASON_DIR = os.path.join(DATA, "reasons")
+os.makedirs(REASON_DIR, exist_ok=True)
+SOURCE_DIR = os.path.join(DATA, "sources")      # video che alleghi per farli modificare
+os.makedirs(SOURCE_DIR, exist_ok=True)
+
+# motivi pronti da toccare sul telefono (dopo uno swipe); si possono combinare con testo e vocale
+REASONS = {
+    "up": ["Mi ha fatto ridere", "Idea geniale", "Finale a sorpresa", "Bella qualità", "Audio top",
+           "Ritmo giusto", "Mi somiglia", "Assurdo al punto giusto"],
+    "down": ["Non fa ridere", "Confuso / non si capisce", "Non mi somiglia", "Qualità brutta", "Noioso / lento",
+             "Già visto", "Cringe", "Audio brutto", "Troppo strano", "Finale debole"],
+}
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    worker.start()
+    yield
+
+app = FastAPI(lifespan=lifespan)
+
+
+# --- sicurezza: il PC stesso e' libero; dal telefono serve il codice di abbinamento --------------------
+def check(request: Request):
+    if request.client and request.client.host in ("127.0.0.1", "::1"):
+        return
+    tok = request.headers.get("x-token") or request.query_params.get("t") or ""
+    if not hmac.compare_digest(tok, store.cfg["token"]):
+        raise HTTPException(401, "codice non valido")
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    try:
+        check(request)
+    except HTTPException as e:
+        return JSONResponse({"error": e.detail}, status_code=e.status_code)
+    return await call_next(request)
+
+
+def video_json(v):
+    return {"id": v["id"], "title": v["title"], "description": v["description"],
+            "tags": json.loads(v["tags"] or "[]"), "status": v["status"], "created": v["created"],
+            "url": f"/api/video/{v['id']}",
+            "reason_tags": json.loads(v.get("reason_tags") or "[]"), "reason_text": v.get("reason_text") or ""}
+
+
+# --- pannello PC ----------------------------------------------------------------------------------------
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(ROOT, "server", "web", "index.html"))
+
+
+@app.get("/logo.svg")
+def logo():
+    return FileResponse(os.path.join(ROOT, "assets", "logo.svg"), media_type="image/svg+xml")
+
+
+# --- stato e comandi ------------------------------------------------------------------------------------
+@app.get("/api/status")
+def status():
+    c = store.cfg
+    return {"enabled": c["enabled"], "state": worker.state, "pending": store.count("pending"),
+            "liked": store.count("liked"), "disliked": store.count("disliked"), "max_queue": c["max_queue"],
+            "faces": len(worker.faces()), "free_gb": round(shutil.disk_usage(DATA).free / 2**30, 1),
+            "profile": store.kv_get("profile", ""), "log": store.recent_log(12)}
+
+
+@app.post("/api/enabled")
+async def set_enabled(request: Request):
+    store.cfg["enabled"] = bool((await request.json()).get("enabled"))
+    store.save_cfg()
+    store.log("Agente " + ("ACCESO" if store.cfg["enabled"] else "SPENTO"))
+    return {"enabled": store.cfg["enabled"]}
+
+
+EDITABLE = {"max_queue": int, "seconds": int, "width": int, "height": int, "notes": str, "model": str,
+            "min_free_gb": int, "trends_manual": str, "search_url": str}
+
+
+@app.get("/api/config")
+def get_config():
+    return {k: store.cfg[k] for k in EDITABLE}
+
+
+@app.post("/api/config")
+async def set_config(request: Request):
+    body = await request.json()
+    for k, cast in EDITABLE.items():
+        if k in body:
+            v = cast(body[k])
+            if cast is int and k in ("width", "height"):
+                v = max(256, v // 64 * 64)
+            if k == "seconds":
+                v = min(max(v, 5), 20)
+            store.cfg[k] = v
+    store.save_cfg()
+    return get_config()
+
+
+# --- foto del viso --------------------------------------------------------------------------------------
+@app.get("/api/faces")
+def faces():
+    return [os.path.basename(p) for p in worker.faces()]
+
+
+@app.post("/api/faces")
+async def add_face(file: UploadFile = File(...)):
+    try:
+        img = Image.open(io.BytesIO(await file.read())).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "non è un'immagine")
+    img.thumbnail((1536, 1536))
+    name = f"face_{int(time.time() * 1000)}.jpg"
+    img.save(os.path.join(FACES, name), quality=93)
+    store.log("Foto aggiunta: " + name)
+    return {"name": name}
+
+
+@app.get("/api/faces/{name}")
+def get_face(name: str):
+    p = os.path.join(FACES, os.path.basename(name))
+    if not os.path.exists(p):
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.delete("/api/faces/{name}")
+def del_face(name: str):
+    p = os.path.join(FACES, os.path.basename(name))
+    if os.path.exists(p):
+        os.remove(p)
+    return {"ok": True}
+
+
+# --- feed, voti, motivi ---------------------------------------------------------------------------------
+@app.get("/api/feed")
+def feed(limit: int = 6):
+    return [video_json(v) for v in store.list("pending", limit)]
+
+
+@app.get("/api/liked")
+def liked():
+    return [video_json(v) for v in store.list("liked", 500, "DESC")]
+
+
+@app.get("/api/history")
+def history():
+    out = []
+    for st in ("liked", "disliked"):
+        out += store.list(st, 40, "DESC")
+    out.sort(key=lambda v: v["voted"] or 0, reverse=True)
+    return [video_json(v) for v in out[:40]]
+
+
+@app.get("/api/video/{vid}")
+def video(vid: int):
+    v = store.get(vid)
+    if not v or not v["file"] or not os.path.exists(v["file"]):
+        raise HTTPException(404)
+    return FileResponse(v["file"], media_type="video/mp4")
+
+
+@app.get("/api/reasons")
+def reasons():
+    return REASONS
+
+
+@app.post("/api/vote")
+async def vote(request: Request):
+    body = await request.json()
+    v = store.get(int(body["id"]))
+    if not v:
+        raise HTTPException(404)
+    up = body["vote"] == "up"
+    if v["status"] == "pending":
+        if up:       # pollice in su: il video va nei preferiti e non si cancella piu'
+            dest = os.path.join(LIKED, os.path.basename(v["file"]))
+            shutil.move(v["file"], dest)
+            store.set_status(v["id"], "liked", dest)
+        else:        # pollice in giu': si cancella il file (resta il record per far imparare l'agente)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(v["file"])
+            store.set_status(v["id"], "disliked")
+        store.log(f"{'👍' if up else '👎'} #{v['id']} {v['title']}")
+    return {"ok": True, "pending": store.count("pending")}
+
+
+@app.post("/api/reason")
+async def reason(id: int = Form(...), tags: str = Form("[]"), text: str = Form(""), audio: UploadFile = File(None)):
+    """Motivo del voto: chip + testo + vocale (trascritto in background). Tutto facoltativo."""
+    v = store.get(id)
+    if not v:
+        raise HTTPException(404)
+    store.set_reason(id, tags=[t for t in json.loads(tags) if isinstance(t, str)][:10], text=text.strip()[:600])
+    if audio is not None:
+        path = os.path.join(REASON_DIR, f"{id}_{int(time.time())}.m4a")
+        with open(path, "wb") as f:
+            f.write(await audio.read())
+        store.set_reason(id, audio=path)
+
+        def work():
+            try:
+                heard = stt.transcribe(path)
+                cur = (store.get(id).get("reason_text") or "").strip()
+                store.set_reason(id, text=(cur + " " + heard).strip() if heard else cur)
+                store.log(f"Vocale #{id}: {heard[:120]}")
+            except Exception as e:
+                store.log(f"Trascrizione fallita: {e}")
+        threading.Thread(target=work, daemon=True).start()
+    return {"ok": True}
+
+
+# --- proposte di video e trend ----------------------------------------------------------------------------
+@app.get("/api/proposals")
+def proposals():
+    return store.proposals()
+
+
+@app.post("/api/proposals")
+def add_proposal(text: str = Form(""), audio: UploadFile = File(None), video: UploadFile = File(None),
+                 source_id: int = Form(0)):
+    """Una tua idea per l'AI: testo e/o vocale (trascritto), anche con un link TikTok da cui leggere i metadati pubblici.
+    Se alleghi un video (o indichi un tuo video con source_id) l'AI lo MODIFICA invece di crearne uno nuovo."""
+    text = text.strip()
+    source = ""
+    if video is not None:
+        source = os.path.join(SOURCE_DIR, f"src_{int(time.time())}.mp4")
+        with open(source, "wb") as f:
+            shutil.copyfileobj(video.file, f)
+    elif source_id:
+        v = store.get(source_id)
+        if not v or not v["file"] or not os.path.exists(v["file"]):
+            raise HTTPException(404, "video da modificare non trovato")
+        source = v["file"]
+    if audio is not None:
+        path = os.path.join(REASON_DIR, f"proposta_{int(time.time())}.m4a")
+        with open(path, "wb") as f:
+            shutil.copyfileobj(audio.file, f)
+        try:
+            heard = stt.transcribe(path)
+        except Exception as e:
+            raise HTTPException(500, f"trascrizione fallita: {e}")
+        text = (text + " " + heard).strip()
+    if len(text) < 3 and not source:
+        raise HTTPException(400, "proposta vuota")
+    if not source and re.search(r"\b(edit|edita|editare|modific\w*|montaggio|rimonta\w*)\b", text, re.I):
+        last = store.list("liked", 1, "DESC")           # "edita il video" senza allegato: l'ultimo che hai salvato
+        if last and last[0]["file"] and os.path.exists(last[0]["file"]):
+            source = last[0]["file"]
+            store.log(f"Montaggio senza allegato: uso il tuo ultimo preferito #{last[0]['id']}")
+    ref = ""
+    m = re.search(r"https?://\S*tiktok\.com\S*", text)
+    if m:
+        ref = trends.tiktok_reference(m.group(0))
+    pid = store.add_proposal(text[:800] or "Montaggio automatico", ref, source)
+    store.log(f"Proposta #{pid}{' (montaggio)' if source else ''}: {text[:80]}")
+    return {"id": pid, "text": text, "reference": ref, "edit": bool(source)}
+
+
+@app.delete("/api/proposals/{pid}")
+def del_proposal(pid: int):
+    store.delete_proposal(pid)
+    return {"ok": True}
+
+
+@app.get("/api/trends")
+def get_trends():
+    return {"auto": store.kv_get("trends_auto", ""), "updated": float(store.kv_get("trends_at", "0")),
+            "manual": store.cfg["trends_manual"], "search_url": store.cfg["search_url"]}
+
+
+@app.post("/api/trends/refresh")
+def refresh_trends():
+    if not store.cfg["search_url"]:
+        raise HTTPException(400, "nessuna ricerca configurata (search_url)")
+    threading.Thread(target=lambda: trends.refresh(store, force=True), daemon=True).start()
+    return {"ok": True}
+
+
+# --- abbinamento telefono -------------------------------------------------------------------------------
+def lan_ips():
+    out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True).stdout
+    ips = []
+    for m in re.finditer(r"\d+: (\S+)\s+inet (\d+\.\d+\.\d+\.\d+)", out):
+        iface, ip = m.groups()
+        if iface == "lo" or iface.startswith(("docker", "virbr", "br-", "veth")):
+            continue
+        ips.append({"iface": iface, "ip": ip})
+    ips.sort(key=lambda x: (not x["ip"].startswith(("192.168.", "10.")), x["ip"]))   # prima la rete di casa
+    return ips
+
+
+@app.get("/api/pair")
+def pair():
+    port = store.cfg["port"]
+    return {"ips": lan_ips(), "port": port, "token": store.cfg["token"]}
+
+
+@app.get("/api/qr.png")
+def qr():
+    ips = lan_ips()
+    ip = ips[0]["ip"] if ips else "127.0.0.1"
+    img = qrcode.make(f"aitiktok://{ip}:{store.cfg['port']}/{store.cfg['token']}")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return Response(buf.getvalue(), media_type="image/png")

@@ -1,0 +1,268 @@
+"""Il ciclo che non si ferma mai: idea (Qwen) -> video (LTX) -> coda da giudicare. Si comanda con cfg['enabled']."""
+import glob, json, os, random, shutil, signal, subprocess, threading, time, urllib.request
+
+import agent
+import trends
+from store import FACES, VIDEOS
+
+LTX_TOOLS = os.path.expanduser(os.environ.get("LTX_TOOLS", "~/ltx-tools"))
+LONG = os.path.join(LTX_TOOLS, "long_video.py")             # gestisce da solo coda GPU, VRAM, ComfyUI
+PY = os.path.expanduser(os.environ.get("COMFY_PY", "~/comfyui-venv/bin/python"))
+EDGE = os.path.join(LTX_TOOLS, "venv_tts/bin/edge-tts")     # voce narrante (facoltativa)
+FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+
+
+class Worker(threading.Thread):
+    def __init__(self, store):
+        super().__init__(daemon=True, name="worker")
+        self.store = store
+        self.state = {"phase": "spento", "detail": "", "progress": 0, "since": time.time()}
+        self.proc = None
+        self.errors = 0
+
+    # -- stato visibile a PC e telefono -------------------------------------------------
+    def set(self, phase, detail="", progress=0):
+        if phase != self.state["phase"]:
+            self.state["since"] = time.time()
+        self.state.update(phase=phase, detail=detail, progress=progress)
+
+    def faces(self):
+        return sorted(p for ext in ("jpg", "jpeg", "png") for p in glob.glob(os.path.join(FACES, "*." + ext)))
+
+    def sleep(self, secs):
+        end = time.time() + secs
+        while time.time() < end and self.store.cfg["enabled"]:
+            time.sleep(1)
+
+    # -- ciclo ----------------------------------------------------------------------------
+    def run(self):
+        self.store.log("Worker avviato")
+        while True:
+            try:
+                self.tick()
+            except Exception as e:
+                self.errors += 1
+                wait = min(300, 20 * 2 ** self.errors)
+                self.store.log(f"ERRORE: {e} (riprovo tra {wait}s)")
+                self.set("errore", f"{e} - riprovo tra {wait}s")
+                self.sleep(wait)
+
+    def tick(self):
+        s, cfg = self.store, self.store.cfg
+        if not cfg["enabled"]:
+            self.set("spento")
+            return time.sleep(1.5)
+        if not self.faces():
+            self.set("serve_foto", "Carica almeno una foto del tuo viso dal PC")
+            return time.sleep(3)
+        pending = s.count("pending")
+        if pending >= cfg["max_queue"] and not s.next_proposal():     # una tua proposta salta la pausa
+            self.set("coda_piena", f"{pending} video aspettano il tuo giudizio")
+            return time.sleep(3)
+        free = shutil.disk_usage(VIDEOS).free / 2**30
+        if free < cfg["min_free_gb"]:
+            self.set("disco_pieno", f"Solo {free:.1f} GB liberi (minimo {cfg['min_free_gb']})")
+            return time.sleep(10)
+
+        # 1) idea
+        self.free_comfy()
+        self.set("idea", "Qwen sta inventando una gag...")
+        try:
+            agent.update_profile(s)
+        except Exception as e:
+            s.log(f"Aggiornamento profilo fallito: {e}")
+        try:
+            trends.refresh(s)
+        except Exception as e:
+            s.log(f"Aggiornamento trend fallito: {e}")
+        prop = s.next_proposal()        # le proposte dell'utente passano davanti a tutto
+        if prop and prop.get("source"):                      # proposta di MONTAGGIO di un video esistente
+            if os.path.exists(prop["source"]):
+                return self.edit_proposal(prop)
+            s.finish_proposal(prop["id"], status="failed")
+            raise RuntimeError("Il video da modificare non esiste piu'")
+        try:
+            idea = agent.make_idea(s, prop)
+        except Exception:
+            if prop:
+                s.finish_proposal(prop["id"], status="failed")
+            raise
+        s.log(f"Idea{' (tua proposta)' if prop else ''}: {idea['title']}")
+        if not cfg["enabled"]:
+            return
+
+        # 2) video
+        out = self.render(idea)
+        if out is None:         # spento a meta' lavoro
+            return
+        vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["clip1"], idea["clip2"], out)
+        if prop:
+            s.finish_proposal(prop["id"], vid)
+        s.log(f"Video #{vid} pronto: {idea['title']}")
+        self.errors = 0
+
+    def free_comfy(self):
+        try:
+            req = urllib.request.Request("http://127.0.0.1:8188/free", b'{"unload_models":true,"free_memory":true}',
+                                         {"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=10).read()
+        except Exception:
+            pass
+
+    def render(self, idea):
+        cfg = self.store.cfg
+        face = random.choice(self.faces())
+        out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
+        cmd = [PY, "-I", LONG, "--image", face, "--seconds", str(cfg["seconds"]),
+               "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
+               "--prompt", "Use the provided start image as the first frame. " + idea["clip1"],
+               "--part", "Continue seamlessly from the previous shot. " + idea["clip2"], "--out", out]
+        return self.run_long(cmd, out)
+
+    # -- montaggio di un video esistente --------------------------------------------------------
+    def probe(self, path):
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type:format=duration",
+                            "-of", "json", path], capture_output=True, text=True)
+        d = json.loads(r.stdout)
+        return float(d["format"]["duration"]), any(x.get("codec_type") == "audio" for x in d["streams"])
+
+    def edit_proposal(self, prop):
+        s = self.store
+        try:
+            dur, has_audio = self.probe(prop["source"])
+            self.set("idea", "Qwen pianifica il montaggio...")
+            plan = agent.make_edit_plan(s, prop, dur)
+            s.log(f"Montaggio: {plan['title']} ({'ri-rendering AI' if plan['restyle_prompt'] else 'solo montaggio'})")
+            out = self.render_edit(plan, prop["source"], has_audio)
+        except Exception:
+            s.finish_proposal(prop["id"], status="failed")
+            raise
+        if out is None:
+            return
+        vid = s.add_video(plan["title"], plan["description"], ["edit"], prop["text"], json.dumps(plan, ensure_ascii=False), out)
+        s.finish_proposal(prop["id"], vid)
+        s.log(f"Video montato #{vid} pronto: {plan['title']}")
+        self.errors = 0
+
+    def render_edit(self, plan, src, has_audio):
+        ts = int(time.time())
+        out = os.path.join(VIDEOS, f"v_{ts}_edit.mp4")
+        tmp = os.path.join(VIDEOS, f"tmp_{ts}")
+        os.makedirs(tmp, exist_ok=True)
+        try:
+            dur = max(1.0, plan["trim_end"] - plan["trim_start"])
+            self.set("video", "Taglio il video...", 5)
+            trimmed = os.path.join(tmp, "trim.mp4")      # ricodifica quasi senza perdite: taglio preciso
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{plan['trim_start']:.2f}", "-t", f"{dur:.2f}", "-i", src,
+                            "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", trimmed], check=True)
+            if plan["restyle_prompt"]:                   # ri-disegna il video con LTX seguendo il movimento originale
+                landscape = False
+                try:
+                    w, h = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                           "stream=width,height", "-of", "csv=p=0", trimmed], capture_output=True,
+                                          text=True).stdout.strip().split(",")
+                    landscape = int(w) > int(h)
+                except Exception:
+                    pass
+                cmd = [PY, "-I", LONG, "--src-video", trimmed, "--src-audio", "keep", "--prompt", plan["restyle_prompt"],
+                       "--strength", str(plan["strength"]), "--seconds", str(min(dur, 15)),
+                       "--width", "1024" if landscape else "576", "--height", "576" if landscape else "1024",
+                       "--speed", str(plan["speed"]), "--upscale", plan["upscale"], "--out", out]
+                if plan["fade"]:
+                    cmd.append("--fade")
+                if plan["overlay_title"]:
+                    cmd += ["--title", plan["overlay_title"]]
+                if plan["narration"]:
+                    cmd += ["--narration", plan["narration"]] + (["--subtitles"] if plan["subtitles"] else [])
+                return self.run_long(cmd, out)
+            return self.ffmpeg_edit(plan, trimmed, dur, has_audio, out, tmp)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def ffmpeg_edit(self, plan, trimmed, dur, has_audio, out, tmp):
+        sp = plan["speed"]
+        fdur = dur / sp
+        vf, af = [], []
+        if sp != 1.0:
+            vf.append(f"setpts=PTS/{sp:.3f}")
+            af.append(f"atempo={sp:.3f}")
+        if plan["fade"]:
+            vf += ["fade=t=in:st=0:d=0.4", f"fade=t=out:st={max(0.0, fdur - 0.5):.2f}:d=0.5"]
+            af += ["afade=t=in:st=0:d=0.4", f"afade=t=out:st={max(0.0, fdur - 0.5):.2f}:d=0.5"]
+        if plan["overlay_title"]:
+            tf = os.path.join(tmp, "title.txt")
+            open(tf, "w").write(plan["overlay_title"])
+            vf.append(f"drawtext=fontfile={FONT}:textfile={tf}:fontsize=h/18:fontcolor=white:borderw=4:bordercolor=black:"
+                      f"x=(w-text_w)/2:y=h*0.12:enable='between(t,0.3,{max(1.0, fdur - 0.3):.2f})'")
+        cmd = ["ffmpeg", "-v", "error", "-y", "-i", trimmed]
+        narr = None
+        if plan["narration"] and os.path.exists(EDGE):
+            narr = os.path.join(tmp, "voce.mp3")
+            subprocess.run([EDGE, "--voice", "it-IT-DiegoNeural", "--text", plan["narration"], "--write-media", narr],
+                           check=True, capture_output=True)
+            cmd += ["-i", narr]
+        self.set("video", "Montaggio...", 60)
+        fc = ["[0:v]" + ",".join(vf or ["null"]) + "[v]"]
+        if narr:        # voce sopra l'audio originale abbassato
+            base = ("[0:a]" + ",".join(af + ["volume=0.35"]) + "[o];[o][1:a]amix=inputs=2:duration=first:normalize=0[a0]"
+                    if has_audio else "[1:a]anull[a0]")
+            fc.append(base + ";[a0]loudnorm=I=-16:TP=-1.5[a]")
+        elif has_audio:
+            fc.append("[0:a]" + ",".join(af + ["loudnorm=I=-16:TP=-1.5"]) + "[a]")
+        cmd += ["-filter_complex", ";".join(fc), "-map", "[v]"] + (["-map", "[a]"] if (narr or has_audio) else ["-an"])
+        cmd += ["-c:v", "libx264", "-crf", "17", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", out]
+        subprocess.run(cmd, check=True, capture_output=True)
+        return out
+
+    def run_long(self, cmd, out):
+        self.set("video", "Avvio LTX...", 0)
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                     start_new_session=True)
+        stop = threading.Event()
+        killed = []
+
+        def watchdog():             # interruttore spento = ferma subito, la GPU serve a te
+            while not stop.is_set():
+                if not self.store.cfg["enabled"] and self.proc and self.proc.poll() is None:
+                    killed.append(1)
+                    self.kill()
+                    return
+                time.sleep(1)
+        threading.Thread(target=watchdog, daemon=True).start()
+        tail, outfile = [], None
+        for line in self.proc.stdout:
+            line = line.rstrip()
+            tail = (tail + [line])[-25:]
+            if line.startswith("PROGRESS "):
+                parts = line.split(" ", 2)
+                try:
+                    self.set("video", parts[2] if len(parts) > 2 else "", int(float(parts[1])))
+                except ValueError:
+                    pass
+            elif line.startswith("OUTPUT "):
+                outfile = line[7:].strip()
+        rc = self.proc.wait()
+        stop.set()
+        self.proc = None
+        if killed:
+            self.store.log("Generazione interrotta (interruttore spento)")
+            return None
+        path = outfile if outfile and os.path.exists(outfile) else out
+        if rc != 0 or not os.path.exists(path) or os.path.getsize(path) < 20000:
+            raise RuntimeError("LTX fallito: " + " | ".join(tail[-4:]))
+        if path != out:
+            shutil.move(path, out)
+        return out
+
+    def kill(self):
+        p = self.proc
+        if not p:
+            return
+        try:
+            os.killpg(p.pid, signal.SIGTERM)       # long_video ripulisce da solo ComfyUI
+            p.wait(timeout=25)
+        except Exception:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except Exception:
+                pass

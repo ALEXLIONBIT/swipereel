@@ -1,0 +1,122 @@
+package it.aitiktok.studio;
+
+import android.os.Handler;
+import android.os.Looper;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Chiamate HTTP verso il server sul PC. Tutto in background, risultati sul thread UI. */
+final class Api {
+    static String base = "";    // http://IP:PORTA
+    static String token = "";
+
+    static final ExecutorService IO = Executors.newFixedThreadPool(4);
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    interface Done<T> { void run(T value, Exception error); }
+
+    static <T> void async(Callable<T> job, Done<T> done) {
+        IO.execute(() -> {
+            T v = null; Exception err = null;
+            try { v = job.call(); } catch (Exception e) { err = e; }
+            final T fv = v; final Exception fe = err;
+            if (done != null) MAIN.post(() -> done.run(fv, fe));
+        });
+    }
+
+    private static HttpURLConnection open(String path, String method, int readTimeoutMs) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(6000);
+        c.setReadTimeout(readTimeoutMs);
+        c.setRequestProperty("X-Token", token);
+        return c;
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] b = new byte[16384]; int n;
+        while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+        return bo.toByteArray();
+    }
+
+    private static String finish(HttpURLConnection c) throws IOException {
+        int code = c.getResponseCode();
+        InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+        String s = in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8);
+        c.disconnect();
+        if (code == 401) throw new IOException("Codice non valido");
+        if (code >= 400) throw new IOException("Errore " + code + ": " + s);
+        return s;
+    }
+
+    static String get(String path) throws IOException {
+        return finish(open(path, "GET", 20000));
+    }
+
+    static String postJson(String path, String json) throws IOException {
+        HttpURLConnection c = open(path, "POST", 20000);
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/json");
+        try (OutputStream o = c.getOutputStream()) { o.write(json.getBytes(StandardCharsets.UTF_8)); }
+        return finish(c);
+    }
+
+    /** multipart/form-data: campi di testo + fino a due file (audio, video). I file possono essere null. */
+    static String postMultipart(String path, Map<String, String> fields, String f1Name, File f1, String f2Name, File f2)
+            throws IOException {
+        String bd = "----aitiktok" + System.nanoTime();
+        HttpURLConnection c = open(path, "POST", 600000);   // la trascrizione del vocale puo' richiedere un po'
+        c.setDoOutput(true);
+        c.setChunkedStreamingMode(65536);
+        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + bd);
+        try (OutputStream o = c.getOutputStream()) {
+            for (Map.Entry<String, String> e : fields.entrySet()) {
+                o.write(("--" + bd + "\r\nContent-Disposition: form-data; name=\"" + e.getKey() + "\"\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                o.write(e.getValue().getBytes(StandardCharsets.UTF_8));
+                o.write("\r\n".getBytes());
+            }
+            writeFile(o, bd, f1Name, f1, "audio/mp4");
+            writeFile(o, bd, f2Name, f2, "video/mp4");
+            o.write(("--" + bd + "--\r\n").getBytes());
+        }
+        return finish(c);
+    }
+
+    private static void writeFile(OutputStream o, String bd, String name, File f, String mime) throws IOException {
+        if (f == null || !f.exists()) return;
+        o.write(("--" + bd + "\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\"" + f.getName()
+                + "\"\r\nContent-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        try (InputStream in = new FileInputStream(f)) {
+            byte[] b = new byte[65536]; int n;
+            while ((n = in.read(b)) > 0) o.write(b, 0, n);
+        }
+        o.write("\r\n".getBytes());
+    }
+
+    static void download(String path, File out) throws IOException {
+        HttpURLConnection c = open(path, "GET", 120000);
+        int code = c.getResponseCode();
+        if (code >= 400) throw new IOException("Errore " + code);
+        File tmp = new File(out.getPath() + ".part");
+        try (InputStream in = c.getInputStream(); FileOutputStream fo = new FileOutputStream(tmp)) {
+            byte[] b = new byte[65536]; int n;
+            while ((n = in.read(b)) > 0) fo.write(b, 0, n);
+        }
+        c.disconnect();
+        if (!tmp.renameTo(out)) throw new IOException("Impossibile salvare il file");
+    }
+}

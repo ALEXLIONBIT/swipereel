@@ -1,0 +1,894 @@
+package it.aitiktok.studio;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaRecorder;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.VideoView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class MainActivity extends Activity {
+    static final int BG = 0xFF0F1115, CARD = 0xFF181B22, LINE = 0xFF2A2F3B, ACC = 0xFF7C5CFF, OK = 0xFF3DDC84,
+            BAD = 0xFFFF5D6C, MUT = 0xFF8B93A7;
+    static final int REQ_MIC = 7, REQ_VIDEO = 8;
+    static final int DIALOG = android.R.style.Theme_DeviceDefault_Dialog_Alert;
+
+    static class Item { int id; String title = "", desc = ""; File file; boolean downloading, ready; }
+
+    SharedPreferences prefs;
+    final Handler ui = new Handler(Looper.getMainLooper());
+    float dens;
+    FrameLayout root;
+
+    // feed
+    FrameLayout cardHolder, card;
+    VideoView video;
+    TextView capTitle, capDesc, stampUp, stampNo, emptyTv, statusTv;
+    Switch agentSw;
+    final List<Item> queue = new ArrayList<>();
+    final Set<Integer> seen = new HashSet<>();
+    Item current;
+    boolean busy, suppressSw, active, paused;
+
+    // motivo del voto
+    LinearLayout sheet;
+    Item reasonItem;
+    final Set<String> chosen = new LinkedHashSet<>();
+    EditText reasonInput;
+    JSONObject reasons;
+
+    // registrazione vocale (motivi e proposte)
+    MediaRecorder rec;
+    File recFile;
+    TextView pendingMic;
+
+    // proposta
+    File attachedVideo;
+    int attachSourceId;
+    TextView attachBtn;
+
+    final Runnable pollR = new Runnable() {
+        public void run() { if (!active) return; pollStatus(); ui.postDelayed(this, 4000); }
+    };
+    final Runnable feedR = new Runnable() {
+        public void run() { if (!active) return; refreshFeed(); ensureDownloads(); ui.postDelayed(this, 7000); }
+    };
+
+    // ------------------------------------------------------------------ ciclo di vita
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        dens = getResources().getDisplayMetrics().density;
+        prefs = getSharedPreferences("p", 0);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BG);
+        setContentView(root);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            Insets sb = in.getInsets(WindowInsets.Type.systemBars());
+            Insets ime = in.getInsets(WindowInsets.Type.ime());
+            v.setPadding(sb.left, sb.top, sb.right, Math.max(sb.bottom, ime.bottom));
+            return WindowInsets.CONSUMED;
+        });
+        handleIntent(getIntent());
+        start();
+    }
+
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        if (handleIntent(i)) start();
+    }
+
+    void start() {
+        String host = prefs.getString("host", "");
+        if (host.isEmpty()) { showSetup(); return; }
+        Api.base = "http://" + host;
+        Api.token = prefs.getString("token", "");
+        showMain();
+    }
+
+    /** aitiktok://IP:PORTA/CODICE (QR del PC) */
+    boolean handleIntent(Intent i) {
+        Uri d = i == null ? null : i.getData();
+        if (d == null || !"aitiktok".equals(d.getScheme()) || d.getHost() == null) return false;
+        String path = d.getPath() == null ? "" : d.getPath().replace("/", "");
+        prefs.edit().putString("host", d.getHost() + ":" + (d.getPort() > 0 ? d.getPort() : 8787))
+                .putString("token", path).apply();
+        return true;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        active = true;
+        if (card != null) { startLoops(); if (current != null && !paused) video.start(); }
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        active = false;
+        ui.removeCallbacks(pollR);
+        ui.removeCallbacks(feedR);
+        if (video != null && video.isPlaying()) video.pause();
+        cancelRec();
+    }
+
+    void startLoops() {
+        ui.removeCallbacks(pollR);
+        ui.removeCallbacks(feedR);
+        ui.post(pollR);
+        ui.post(feedR);
+    }
+
+    // ------------------------------------------------------------------ schermata di collegamento
+    void showSetup() {
+        root.removeAllViews();
+        card = null;
+        LinearLayout l = vbox();
+        l.setPadding(dp(24), dp(48), dp(24), dp(24));
+        l.addView(text("🎬 AI TikTok", 28, Color.WHITE, true));
+        TextView sub = text("Sul PC apri http://localhost:8787: lì trovi indirizzo e codice (oppure scansiona il QR con la fotocamera).", 14, MUT, false);
+        sub.setPadding(0, dp(8), 0, dp(24));
+        l.addView(sub);
+        EditText addr = field("Indirizzo del PC, es. 192.168.1.20:8787");
+        addr.setText(prefs.getString("host", ""));
+        addr.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        EditText code = field("Codice di abbinamento");
+        code.setText(prefs.getString("token", ""));
+        TextView msg = text("", 14, BAD, false);
+        TextView go = button("Collega", ACC);
+        go.setOnClickListener(v -> {
+            String h = addr.getText().toString().trim().replace("http://", "").replace("/", "");
+            if (h.isEmpty()) { msg.setText("Inserisci l'indirizzo del PC"); return; }
+            if (!h.contains(":")) h += ":8787";
+            final String host = h;
+            Api.base = "http://" + host;
+            Api.token = code.getText().toString().trim();
+            msg.setTextColor(MUT);
+            msg.setText("Mi collego...");
+            Api.async(() -> Api.get("/api/status"), (r, e) -> {
+                if (e != null) { msg.setTextColor(BAD); msg.setText("Non riesco a collegarmi: " + e.getMessage()); return; }
+                prefs.edit().putString("host", host).putString("token", Api.token).apply();
+                showMain();
+            });
+        });
+        l.addView(addr);
+        l.addView(code);
+        l.addView(go);
+        l.addView(msg);
+        root.addView(l, new FrameLayout.LayoutParams(-1, -2));
+    }
+
+    // ------------------------------------------------------------------ schermata principale (swipe)
+    void showMain() {
+        root.removeAllViews();
+        queue.clear();
+        seen.clear();
+        current = null;
+        busy = false;
+        sheet = null;
+        LinearLayout col = vbox();
+
+        LinearLayout bar = hbox();
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(14), dp(6), dp(8), dp(6));
+        statusTv = text("Collego...", 13, MUT, false);
+        bar.addView(statusTv, new LinearLayout.LayoutParams(0, -2, 1f));
+        agentSw = new Switch(this);
+        agentSw.setText("Agente ");
+        agentSw.setTextColor(Color.WHITE);
+        agentSw.setOnCheckedChangeListener((b, on) -> {
+            if (suppressSw) return;
+            Api.async(() -> Api.postJson("/api/enabled", "{\"enabled\":" + on + "}"), (r, e) -> {
+                if (e != null) toast("Errore: " + e.getMessage());
+                pollStatus();
+            });
+        });
+        bar.addView(agentSw);
+        TextView bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️");
+        bProp.setOnClickListener(v -> showProposal(0, ""));
+        bLiked.setOnClickListener(v -> showLiked());
+        bSet.setOnClickListener(v -> showSettings());
+        bar.addView(bProp);
+        bar.addView(bLiked);
+        bar.addView(bSet);
+        col.addView(bar);
+
+        cardHolder = new FrameLayout(this);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        lp.setMargins(dp(10), 0, dp(10), dp(8));
+        col.addView(cardHolder, lp);
+
+        card = new FrameLayout(this);
+        card.setBackground(rounded(Color.BLACK, 26));
+        card.setClipToOutline(true);
+        video = new VideoView(this);
+        card.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        LinearLayout cap = vbox();
+        cap.setPadding(dp(16), dp(40), dp(16), dp(16));
+        GradientDrawable scrim = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xCC000000});
+        cap.setBackground(scrim);
+        capTitle = text("", 19, Color.WHITE, true);
+        capDesc = text("", 13, 0xFFDDDDDD, false);
+        cap.addView(capTitle);
+        cap.addView(capDesc);
+        card.addView(cap, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        stampUp = stamp("👍 TOP", OK, -14f);
+        stampNo = stamp("👎 NOPE", BAD, 14f);
+        card.addView(stampUp, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+        card.addView(stampNo, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+        View overlay = new View(this);
+        overlay.setOnTouchListener(this::onCardTouch);
+        card.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        cardHolder.addView(card, new FrameLayout.LayoutParams(-1, -1));
+        card.setVisibility(View.GONE);
+        emptyTv = text("Cerco i video...", 16, MUT, false);
+        emptyTv.setGravity(Gravity.CENTER);
+        emptyTv.setPadding(dp(32), 0, dp(32), 0);
+        cardHolder.addView(emptyTv, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+
+        LinearLayout btns = hbox();
+        btns.setGravity(Gravity.CENTER);
+        btns.setPadding(0, 0, 0, dp(10));
+        TextView no = roundBtn("✖", BAD), save = roundBtn("⬇", ACC), yes = roundBtn("❤", OK);
+        no.setOnClickListener(v -> fling(false));
+        yes.setOnClickListener(v -> fling(true));
+        save.setOnClickListener(v -> saveCurrent());
+        for (TextView t : new TextView[]{no, save, yes}) {
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(64), dp(64));
+            p.setMargins(dp(16), 0, dp(16), 0);
+            btns.addView(t, p);
+        }
+        col.addView(btns);
+        root.addView(col, new FrameLayout.LayoutParams(-1, -1));
+
+        Api.async(() -> new JSONObject(Api.get("/api/reasons")), (j, e) -> { if (e == null) reasons = j; });
+        if (active) startLoops();
+    }
+
+    // ------------------------------------------------------------------ stato, feed, download
+    void pollStatus() {
+        Api.async(() -> new JSONObject(Api.get("/api/status")), (j, e) -> {
+            if (statusTv == null) return;
+            if (e != null) {
+                if (String.valueOf(e.getMessage()).contains("Codice")) { toast("Codice non valido: ricollega il telefono"); showSetup(); return; }
+                statusTv.setText("⚠️ PC non raggiungibile");
+                return;
+            }
+            suppressSw = true;
+            agentSw.setChecked(j.optBoolean("enabled"));
+            suppressSw = false;
+            JSONObject st = j.optJSONObject("state");
+            String ph = st == null ? "" : st.optString("phase");
+            String label;
+            switch (ph) {
+                case "idea": label = "🧠 Sto inventando una gag"; break;
+                case "video": label = "🎬 Genero il video " + (st == null ? 0 : st.optInt("progress")) + "%"; break;
+                case "coda_piena": label = "⏸ Coda piena"; break;
+                case "serve_foto": label = "📷 Carica una foto dal PC"; break;
+                case "errore": label = "⚠️ Errore, riprovo"; break;
+                case "disco_pieno": label = "⚠️ Disco quasi pieno"; break;
+                default: label = j.optBoolean("enabled") ? "Attivo" : "⏹ Agente spento";
+            }
+            statusTv.setText(label + " · " + j.optInt("pending") + " da giudicare");
+        });
+    }
+
+    void refreshFeed() {
+        if (queue.size() >= 6) return;
+        Api.async(() -> new JSONArray(Api.get("/api/feed?limit=8")), (arr, e) -> {
+            if (e != null || arr == null || card == null) return;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null || !seen.add(o.optInt("id"))) continue;
+                Item it = new Item();
+                it.id = o.optInt("id");
+                it.title = o.optString("title");
+                it.desc = o.optString("description");
+                queue.add(it);
+            }
+            ensureDownloads();
+            showTop();
+        });
+    }
+
+    void ensureDownloads() {
+        int n = 0;
+        for (Item it : queue) {
+            if (n++ >= 3) break;
+            if (it.ready || it.downloading) continue;
+            it.downloading = true;
+            Api.async(() -> {
+                File f = new File(getCacheDir(), "v" + it.id + ".mp4");
+                Api.download("/api/video/" + it.id, f);
+                return f;
+            }, (f, e) -> {
+                it.downloading = false;
+                if (e == null) { it.file = f; it.ready = true; }
+                showTop();
+            });
+        }
+    }
+
+    void showTop() {
+        if (card == null) return;
+        if (queue.isEmpty()) {
+            video.stopPlayback();
+            card.setVisibility(View.GONE);
+            emptyTv.setText("Nessun video nuovo.\nL'agente sta lavorando: appena è pronto lo vedi qui.");
+            emptyTv.setVisibility(View.VISIBLE);
+            current = null;
+            return;
+        }
+        Item t = queue.get(0);
+        if (!t.ready) {
+            if (current != null) video.stopPlayback();
+            card.setVisibility(View.GONE);
+            emptyTv.setText("Scarico il prossimo video...");
+            emptyTv.setVisibility(View.VISIBLE);
+            current = null;
+            return;
+        }
+        emptyTv.setVisibility(View.GONE);
+        card.setVisibility(View.VISIBLE);
+        if (current == t) return;
+        current = t;
+        resetCard();
+        capTitle.setText(t.title);
+        capDesc.setText(t.desc);
+        paused = false;
+        video.setVideoPath(t.file.getPath());
+        video.setOnPreparedListener(mp -> mp.setLooping(true));
+        video.setOnErrorListener((mp, w, x) -> true);
+        video.start();
+    }
+
+    // ------------------------------------------------------------------ swipe
+    boolean onCardTouch(View v, MotionEvent e) {
+        final int act = e.getActionMasked();
+        Object[] st = (Object[]) v.getTag();
+        if (st == null) { st = new Object[]{0f, 0f, 0L, null, false}; v.setTag(st); }
+        if (busy || current == null) return true;
+        float w = Math.max(1, cardHolder.getWidth());
+        switch (act) {
+            case MotionEvent.ACTION_DOWN:
+                st[0] = e.getRawX(); st[1] = e.getRawY(); st[2] = System.currentTimeMillis(); st[4] = false;
+                st[3] = VelocityTracker.obtain();
+                ((VelocityTracker) st[3]).addMovement(e);
+                card.animate().cancel();
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                if (st[3] == null) return true;
+                ((VelocityTracker) st[3]).addMovement(e);
+                float dx = e.getRawX() - (float) st[0], dy = e.getRawY() - (float) st[1];
+                if (Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8)) st[4] = true;
+                card.setTranslationX(dx);
+                card.setTranslationY(dy * 0.4f);
+                card.setRotation(dx / w * 18f);
+                float a = Math.min(1f, Math.abs(dx) / (w * 0.25f));
+                stampUp.setAlpha(dx > 0 ? a : 0f);
+                stampNo.setAlpha(dx < 0 ? a : 0f);
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                VelocityTracker vt = (VelocityTracker) st[3];
+                float vx = 0;
+                if (vt != null) { vt.computeCurrentVelocity(1000); vx = vt.getXVelocity(); vt.recycle(); }
+                st[3] = null;
+                float dx = e.getRawX() - (float) st[0];
+                boolean moved = (boolean) st[4];
+                if (act == MotionEvent.ACTION_CANCEL) { springBack(); return true; }
+                if (!moved && System.currentTimeMillis() - (long) st[2] < 300) { togglePause(); return true; }
+                if (dx > w * 0.28f || vx > 1500) fling(true);
+                else if (dx < -w * 0.28f || vx < -1500) fling(false);
+                else springBack();
+                return true;
+            }
+        }
+        return true;
+    }
+
+    void springBack() {
+        card.animate().translationX(0).translationY(0).rotation(0).setDuration(160).start();
+        stampUp.animate().alpha(0).setDuration(120).start();
+        stampNo.animate().alpha(0).setDuration(120).start();
+    }
+
+    void resetCard() {
+        card.animate().cancel();
+        card.setTranslationX(0); card.setTranslationY(0); card.setRotation(0); card.setAlpha(1f);
+        stampUp.setAlpha(0f); stampNo.setAlpha(0f);
+    }
+
+    void togglePause() {
+        if (video.isPlaying()) { video.pause(); paused = true; } else { video.start(); paused = false; }
+    }
+
+    void fling(boolean up) {
+        if (busy || current == null || queue.isEmpty()) return;
+        busy = true;
+        float w = cardHolder.getWidth();
+        (up ? stampUp : stampNo).setAlpha(1f);
+        card.animate().translationX(up ? w * 1.3f : -w * 1.3f).rotation(up ? 20 : -20).alpha(0.2f).setDuration(220)
+                .withEndAction(() -> { completeVote(up); busy = false; }).start();
+    }
+
+    void completeVote(boolean up) {
+        if (queue.isEmpty()) return;
+        Item t = queue.remove(0);
+        current = null;
+        video.stopPlayback();
+        resetCard();
+        Api.async(() -> Api.postJson("/api/vote", "{\"id\":" + t.id + ",\"vote\":\"" + (up ? "up" : "down") + "\"}"),
+                (r, e) -> { if (e != null) toast("Voto non inviato: " + e.getMessage()); });
+        if (t.file != null) t.file.delete();
+        showReason(t, up);
+        showTop();
+        ensureDownloads();
+        refreshFeed();
+    }
+
+    // ------------------------------------------------------------------ motivo del voto (chip, testo, vocale)
+    void showReason(Item t, boolean up) {
+        dismissReason(true);
+        reasonItem = t;
+        chosen.clear();
+        sheet = vbox();
+        sheet.setBackground(topRounded(CARD));
+        sheet.setPadding(dp(16), dp(14), dp(16), dp(14));
+        sheet.setElevation(dp(14));
+        sheet.addView(text(up ? "👍 Perché ti è piaciuto?" : "👎 Perché no?", 17, Color.WHITE, true));
+        TextView hint = text("Facoltativo: tocca, scrivi o parla. L'agente impara da quello che dici.", 12, MUT, false);
+        hint.setPadding(0, dp(2), 0, dp(10));
+        sheet.addView(hint);
+        Flow flow = new Flow(this, dp(8));
+        for (String label : reasonList(up)) {
+            TextView chip = text(label, 13, Color.WHITE, false);
+            chip.setPadding(dp(12), dp(7), dp(12), dp(7));
+            chip.setBackground(rounded(LINE, 20));
+            chip.setOnClickListener(v -> {
+                if (chosen.remove(label)) chip.setBackground(rounded(LINE, 20));
+                else { chosen.add(label); chip.setBackground(rounded(up ? OK : BAD, 20)); }
+            });
+            flow.addView(chip);
+        }
+        sheet.addView(flow);
+        reasonInput = field("Scrivi il motivo (facoltativo)");
+        sheet.addView(reasonInput);
+        LinearLayout row = hbox();
+        row.setPadding(0, dp(8), 0, 0);
+        TextView mic = button("🎤 Vocale", LINE), skip = button("Salta", LINE), send = button("Invia", ACC);
+        mic.setOnClickListener(v -> toggleMic(mic));
+        skip.setOnClickListener(v -> dismissReason(false));
+        send.setOnClickListener(v -> { submitReason(); dismissReason(false); });
+        row.addView(mic, new LinearLayout.LayoutParams(0, -2, 1.4f));
+        row.addView(skip, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(send, new LinearLayout.LayoutParams(0, -2, 1f));
+        sheet.addView(row);
+        root.addView(sheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        sheet.setTranslationY(dp(320));
+        sheet.animate().translationY(0).setDuration(180).start();
+    }
+
+    List<String> reasonList(boolean up) {
+        List<String> out = new ArrayList<>();
+        JSONArray a = reasons == null ? null : reasons.optJSONArray(up ? "up" : "down");
+        if (a != null) for (int i = 0; i < a.length(); i++) out.add(a.optString(i));
+        if (out.isEmpty()) {
+            if (up) { out.add("Mi ha fatto ridere"); out.add("Idea geniale"); out.add("Bella qualità"); }
+            else { out.add("Non fa ridere"); out.add("Non mi somiglia"); out.add("Qualità brutta"); out.add("Noioso"); }
+        }
+        return out;
+    }
+
+    void submitReason() {
+        if (reasonItem == null || reasonInput == null) return;
+        String text = reasonInput.getText().toString().trim();
+        File audio = takeRec();
+        if (chosen.isEmpty() && text.isEmpty() && audio == null) return;
+        Map<String, String> f = new HashMap<>();
+        f.put("id", String.valueOf(reasonItem.id));
+        f.put("tags", new JSONArray(chosen).toString());
+        f.put("text", text);
+        final File a = audio;
+        Api.async(() -> Api.postMultipart("/api/reason", f, "audio", a, "", null), (r, e) -> {
+            toast(e == null ? "Grazie! L'agente impara da questo." : "Motivo non inviato: " + e.getMessage());
+            if (a != null) a.delete();
+        });
+        reasonItem = null;
+    }
+
+    void dismissReason(boolean autoSubmit) {
+        if (sheet == null) return;
+        if (autoSubmit) submitReason();
+        cancelRec();
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (reasonInput != null) imm.hideSoftInputFromWindow(reasonInput.getWindowToken(), 0);
+        root.removeView(sheet);
+        sheet = null;
+        reasonItem = null;
+    }
+
+    // ------------------------------------------------------------------ microfono
+    void toggleMic(TextView btn) {
+        if (rec != null) {
+            stopRecKeep();
+            btn.setText("🎤 Vocale ✓ (rifai)");
+            btn.setBackground(rounded(OK, 12));
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingMic = btn;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        if (video != null && video.isPlaying()) video.pause();      // niente audio del video nel microfono
+        if (startRec()) {
+            btn.setText("⏹ Registro... tocca per fermare");
+            btn.setBackground(rounded(BAD, 12));
+        } else toast("Microfono non disponibile");
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        if (code == REQ_MIC && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED && pendingMic != null) toggleMic(pendingMic);
+        pendingMic = null;
+    }
+
+    @SuppressWarnings("deprecation")
+    boolean startRec() {
+        try {
+            if (recFile != null) recFile.delete();
+            recFile = File.createTempFile("voce", ".m4a", getCacheDir());
+            rec = new MediaRecorder();
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC);
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            rec.setAudioEncodingBitRate(64000);
+            rec.setAudioSamplingRate(16000);
+            rec.setOutputFile(recFile.getPath());
+            rec.prepare();
+            rec.start();
+            return true;
+        } catch (Exception e) {
+            if (rec != null) { rec.release(); rec = null; }
+            return false;
+        }
+    }
+
+    void stopRecKeep() {
+        if (rec == null) return;
+        try { rec.stop(); } catch (RuntimeException e) { if (recFile != null) { recFile.delete(); recFile = null; } }
+        rec.release();
+        rec = null;
+        if (video != null && current != null && !paused && active) video.start();
+    }
+
+    File takeRec() {
+        if (rec != null) stopRecKeep();
+        File f = recFile;
+        recFile = null;
+        return (f != null && f.exists() && f.length() > 1000) ? f : null;
+    }
+
+    void cancelRec() {
+        if (rec != null) stopRecKeep();
+        if (recFile != null) { recFile.delete(); recFile = null; }
+    }
+
+    // ------------------------------------------------------------------ proposte e montaggio
+    void showProposal(int sourceId, String sourceTitle) {
+        dismissReason(true);
+        attachedVideo = null;
+        attachSourceId = sourceId;
+        LinearLayout l = vbox();
+        l.setPadding(dp(20), dp(8), dp(20), dp(8));
+        String info = sourceId > 0
+                ? "✏️ Montaggio del video «" + sourceTitle + "». Scrivi o racconta cosa vuoi cambiare."
+                : "Scrivi o racconta il video che vuoi. Per far MODIFICARE un video, allegalo e scrivi cosa cambiare "
+                + "(es. «edita: taglia l'inizio, aggiungi titolo e dissolvenze»). Puoi anche incollare un link TikTok come ispirazione.";
+        l.addView(text(info, 13, MUT, false));
+        EditText in = field("La tua idea...");
+        in.setMinLines(3);
+        in.setGravity(Gravity.TOP);
+        in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        l.addView(in);
+        LinearLayout row = hbox();
+        TextView mic = button("🎤 Parla", LINE);
+        mic.setOnClickListener(v -> toggleMic(mic));
+        row.addView(mic, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (sourceId <= 0) {
+            attachBtn = button("📎 Allega video", LINE);
+            attachBtn.setOnClickListener(v -> {
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.setType("video/*");
+                startActivityForResult(i, REQ_VIDEO);
+            });
+            row.addView(attachBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        l.addView(row);
+        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("💡 Proponi un video").setView(l)
+                .setPositiveButton("Invia", null).setNegativeButton("Annulla", (d, w) -> cancelRec()).create();
+        dlg.show();
+        Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setOnClickListener(v -> {
+            String text = in.getText().toString().trim();
+            File audio = takeRec();
+            if (text.isEmpty() && audio == null && attachedVideo == null && attachSourceId <= 0) { toast("Scrivi o racconta qualcosa"); return; }
+            ok.setEnabled(false);
+            ok.setText("Invio...");
+            Map<String, String> f = new HashMap<>();
+            f.put("text", text);
+            f.put("source_id", String.valueOf(attachSourceId));
+            final File vid = attachedVideo;
+            Api.async(() -> Api.postMultipart("/api/proposals", f, "audio", audio, "video", vid), (r, e) -> {
+                if (e == null) {
+                    boolean edit = r != null && r.contains("\"edit\":true");
+                    toast(edit ? "Montaggio in coda ✓ (accendi l'agente se è spento)" : "Proposta inviata ✓ (accendi l'agente se è spento)");
+                    if (audio != null) audio.delete();
+                    dlg.dismiss();
+                } else { toast("Non inviata: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); }
+            });
+        });
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_VIDEO || res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (attachBtn != null) attachBtn.setText("Copio il video...");
+        Api.async(() -> {
+            File f = new File(getCacheDir(), "allegato.mp4");
+            try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(f)) {
+                byte[] b = new byte[65536]; int n;
+                while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            }
+            return f;
+        }, (f, e) -> {
+            if (e != null) { toast("Non riesco a leggere il video"); return; }
+            attachedVideo = f;
+            if (attachBtn != null) { attachBtn.setText("📎 Video allegato ✓"); attachBtn.setBackground(rounded(OK, 12)); }
+        });
+    }
+
+    // ------------------------------------------------------------------ preferiti, galleria, impostazioni
+    void showLiked() {
+        Api.async(() -> new JSONArray(Api.get("/api/liked")), (arr, e) -> {
+            if (e != null) { toast("Errore: " + e.getMessage()); return; }
+            if (arr.length() == 0) { toast("Ancora nessun preferito: scorri a destra i video che ti piacciono"); return; }
+            String[] names = new String[arr.length()];
+            int[] ids = new int[arr.length()];
+            for (int i = 0; i < arr.length(); i++) {
+                names[i] = arr.optJSONObject(i).optString("title");
+                ids[i] = arr.optJSONObject(i).optInt("id");
+            }
+            new AlertDialog.Builder(this, DIALOG).setTitle("❤️ I tuoi preferiti (" + names.length + ")")
+                    .setItems(names, (d, which) -> likedActions(ids[which], names[which])).show();
+        });
+    }
+
+    void likedActions(int id, String title) {
+        new AlertDialog.Builder(this, DIALOG).setTitle(title)
+                .setItems(new String[]{"▶️ Guarda e salva nella galleria", "✏️ Modifica con l'AI"}, (d, w) -> {
+                    if (w == 0) saveLiked(id, title);
+                    else showProposal(id, title);
+                }).show();
+    }
+
+    void saveLiked(int id, String title) {
+        toast("Scarico...");
+        Api.async(() -> {
+            File f = new File(getCacheDir(), "liked" + id + ".mp4");
+            Api.download("/api/video/" + id, f);
+            return saveToGallery(f, "AITikTok_" + id);
+        }, (uri, e) -> {
+            if (e != null) { toast("Errore: " + e.getMessage()); return; }
+            toast("Salvato in Filmati/AITikTok");
+            try {
+                Intent v = new Intent(Intent.ACTION_VIEW);
+                v.setDataAndType(uri, "video/mp4");
+                v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(v);
+            } catch (Exception ignored) { }
+        });
+    }
+
+    void saveCurrent() {
+        if (current == null || current.file == null) { toast("Nessun video da salvare"); return; }
+        final File f = current.file;
+        final int id = current.id;
+        Api.async(() -> saveToGallery(f, "AITikTok_" + id), (uri, e) ->
+                toast(e == null ? "Salvato in Filmati/AITikTok" : "Errore: " + e.getMessage()));
+    }
+
+    Uri saveToGallery(File f, String name) throws IOException {
+        ContentValues cv = new ContentValues();
+        cv.put(MediaStore.Video.Media.DISPLAY_NAME, name + ".mp4");
+        cv.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+        cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/AITikTok");
+        cv.put(MediaStore.Video.Media.IS_PENDING, 1);
+        Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
+        if (uri == null) throw new IOException("galleria non disponibile");
+        try (InputStream in = new java.io.FileInputStream(f); OutputStream out = getContentResolver().openOutputStream(uri)) {
+            byte[] b = new byte[65536]; int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+        }
+        cv.clear();
+        cv.put(MediaStore.Video.Media.IS_PENDING, 0);
+        getContentResolver().update(uri, cv, null, null);
+        return uri;
+    }
+
+    void showSettings() {
+        new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni")
+                .setMessage("Collegato a: " + prefs.getString("host", "") + "\n\nFoto, trend, qualità e impostazioni dell'agente si cambiano dal PC (http://localhost:8787).")
+                .setPositiveButton("Chiudi", null)
+                .setNegativeButton("Scollega", (d, w) -> {
+                    prefs.edit().remove("host").remove("token").apply();
+                    ui.removeCallbacks(pollR);
+                    ui.removeCallbacks(feedR);
+                    showSetup();
+                }).show();
+    }
+
+    // ------------------------------------------------------------------ utilità di interfaccia
+    int dp(int v) { return Math.round(v * dens); }
+
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    LinearLayout vbox() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+
+    LinearLayout hbox() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); return l; }
+
+    TextView text(String s, int sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
+        return t;
+    }
+
+    TextView button(String s, int bg) {
+        TextView t = text(s, 15, Color.WHITE, true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(12), dp(12), dp(12), dp(12));
+        t.setBackground(rounded(bg, 12));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.setMargins(dp(4), dp(6), dp(4), dp(2));
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    TextView iconBtn(String s) {
+        TextView t = text(s, 22, Color.WHITE, false);
+        t.setPadding(dp(10), dp(4), dp(10), dp(4));
+        return t;
+    }
+
+    TextView roundBtn(String s, int color) {
+        TextView t = text(s, 26, Color.WHITE, true);
+        t.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        t.setBackground(g);
+        return t;
+    }
+
+    TextView stamp(String s, int color, float rot) {
+        TextView t = text(s, 26, color, true);
+        t.setPadding(dp(12), dp(4), dp(12), dp(4));
+        GradientDrawable g = new GradientDrawable();
+        g.setStroke(dp(3), color);
+        g.setCornerRadius(dp(8));
+        t.setBackground(g);
+        t.setRotation(rot);
+        t.setAlpha(0f);
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2);
+        p.setMargins(dp(20), dp(28), dp(20), 0);
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    EditText field(String hint) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(MUT);
+        e.setTextColor(Color.WHITE);
+        e.setBackground(rounded(BG, 12));
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.setMargins(0, dp(8), 0, dp(4));
+        e.setLayoutParams(p);
+        return e;
+    }
+
+    GradientDrawable rounded(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    GradientDrawable topRounded(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        float r = dp(22);
+        g.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        return g;
+    }
+
+    /** Disposizione "a capo automatico" per i motivi da toccare. */
+    static class Flow extends ViewGroup {
+        final int gap;
+        Flow(android.content.Context c, int gap) { super(c); this.gap = gap; }
+
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            int maxW = MeasureSpec.getSize(wSpec), x = 0, y = 0, rowH = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                c.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST), MeasureSpec.UNSPECIFIED);
+                int cw = c.getMeasuredWidth(), ch = c.getMeasuredHeight();
+                if (x + cw > maxW && x > 0) { x = 0; y += rowH + gap; rowH = 0; }
+                x += cw + gap;
+                rowH = Math.max(rowH, ch);
+            }
+            setMeasuredDimension(maxW, y + rowH);
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int maxW = r - l, x = 0, y = 0, rowH = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                int cw = c.getMeasuredWidth(), ch = c.getMeasuredHeight();
+                if (x + cw > maxW && x > 0) { x = 0; y += rowH + gap; rowH = 0; }
+                c.layout(x, y, x + cw, y + ch);
+                x += cw + gap;
+                rowH = Math.max(rowH, ch);
+            }
+        }
+    }
+}

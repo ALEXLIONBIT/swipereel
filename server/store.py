@@ -1,0 +1,172 @@
+"""Database SQLite + configurazione. Tutto in data/ (ignorato da git)."""
+import json, os, secrets, sqlite3, threading, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "data")
+VIDEOS = os.path.join(DATA, "videos")      # video da giudicare
+LIKED = os.path.join(DATA, "liked")        # video con pollice in su (salvati)
+FACES = os.path.join(DATA, "faces")        # foto del volto
+for d in (DATA, VIDEOS, LIKED, FACES):
+    os.makedirs(d, exist_ok=True)
+
+DEFAULTS = {
+    "enabled": False,
+    "token": "",
+    "model": "coffeemeist3r/qwen4-35b-iq2xxs:latest",
+    "ollama_url": "http://127.0.0.1:11434",
+    "max_queue": 30,          # il worker si mette in pausa con tanti video non ancora giudicati
+    "min_free_gb": 8,         # si ferma se il disco ha meno spazio libero
+    "seconds": 10,
+    "width": 576,
+    "height": 1024,
+    "notes": "",              # indicazioni libere dell'utente per l'agente (temi, cose da evitare)
+    "port": 8787,
+    "trends_manual": "",      # trend scritti a mano (balletti, suoni, formati) che l'agente deve tenere d'occhio
+    "search_url": "",         # opzionale: istanza SearXNG tua, es. http://127.0.0.1:8888 (ricerca web dei trend)
+}
+
+
+class Store:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(os.path.join(DATA, "studio.db"), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        with self.lock:
+            self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS videos(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              created REAL, title TEXT, description TEXT, tags TEXT,
+              clip1 TEXT, clip2 TEXT, status TEXT DEFAULT 'pending', file TEXT, voted REAL);
+            CREATE TABLE IF NOT EXISTS proposals(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, text TEXT, reference TEXT,
+              status TEXT DEFAULT 'pending', video_id INTEGER);
+            CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE IF NOT EXISTS log(t REAL, msg TEXT);
+            """)
+            # motivo del voto: chip scelti, testo scritto/trascritto dal vocale, file audio
+            for tbl, col in (("videos", "reason_tags TEXT"), ("videos", "reason_text TEXT"),
+                             ("videos", "reason_audio TEXT"), ("proposals", "source TEXT")):
+                try:
+                    self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN {col}")
+                except sqlite3.OperationalError:
+                    pass
+            self.db.commit()
+        self.cfg = dict(DEFAULTS)
+        saved = self.kv_get("config")
+        if saved:
+            self.cfg.update(json.loads(saved))
+        if not self.cfg["token"]:
+            self.cfg["token"] = secrets.token_urlsafe(6)
+        self.save_cfg()
+
+    # --- config -------------------------------------------------------------
+    def save_cfg(self):
+        self.kv_set("config", json.dumps(self.cfg))
+
+    def kv_get(self, k, default=None):
+        with self.lock:
+            r = self.db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        return r["v"] if r else default
+
+    def kv_set(self, k, v):
+        with self.lock:
+            self.db.execute("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
+            self.db.commit()
+
+    # --- log ----------------------------------------------------------------
+    def log(self, msg):
+        print(time.strftime("%H:%M:%S"), msg, flush=True)
+        with self.lock:
+            self.db.execute("INSERT INTO log VALUES(?,?)", (time.time(), msg[:500]))
+            self.db.execute("DELETE FROM log WHERE t < ?", (time.time() - 3 * 86400,))
+            self.db.commit()
+
+    def recent_log(self, n=30):
+        with self.lock:
+            return [dict(r) for r in self.db.execute("SELECT t,msg FROM log ORDER BY t DESC LIMIT ?", (n,))]
+
+    # --- video --------------------------------------------------------------
+    def add_video(self, title, description, tags, clip1, clip2, file):
+        with self.lock:
+            cur = self.db.execute(
+                "INSERT INTO videos(created,title,description,tags,clip1,clip2,file) VALUES(?,?,?,?,?,?,?)",
+                (time.time(), title, description, json.dumps(tags, ensure_ascii=False), clip1, clip2, file))
+            self.db.commit()
+            return cur.lastrowid
+
+    def get(self, vid):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM videos WHERE id=?", (vid,)).fetchone()
+        return dict(r) if r else None
+
+    def list(self, status, limit=50, order="ASC"):
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT * FROM videos WHERE status=? ORDER BY id {order} LIMIT ?", (status, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def count(self, status):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) c FROM videos WHERE status=?", (status,)).fetchone()["c"]
+
+    def set_status(self, vid, status, file=None):
+        with self.lock:
+            if file:
+                self.db.execute("UPDATE videos SET status=?, voted=?, file=? WHERE id=?", (status, time.time(), file, vid))
+            else:
+                self.db.execute("UPDATE videos SET status=?, voted=? WHERE id=?", (status, time.time(), vid))
+            self.db.commit()
+
+    # --- proposte dell'utente (hanno la precedenza sulle idee dell'agente) ---------------------
+    def add_proposal(self, text, reference="", source=""):
+        """source = percorso di un video da MODIFICARE (montaggio); vuoto = video nuovo."""
+        with self.lock:
+            cur = self.db.execute("INSERT INTO proposals(created,text,reference,source) VALUES(?,?,?,?)",
+                                  (time.time(), text, reference, source))
+            self.db.commit()
+            return cur.lastrowid
+
+    def next_proposal(self):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM proposals WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+    def finish_proposal(self, pid, video_id=None, status="done"):
+        with self.lock:
+            self.db.execute("UPDATE proposals SET status=?, video_id=? WHERE id=?", (status, video_id, pid))
+            self.db.commit()
+
+    def proposals(self, limit=30):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM proposals ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_proposal(self, pid):
+        with self.lock:
+            self.db.execute("DELETE FROM proposals WHERE id=? AND status='pending'", (pid,))
+            self.db.commit()
+
+    def set_reason(self, vid, tags=None, text=None, audio=None):
+        """Aggiunge/aggiorna il motivo del voto (si puo' chiamare piu' volte: chip, poi testo, poi trascrizione)."""
+        with self.lock:
+            if tags is not None:
+                self.db.execute("UPDATE videos SET reason_tags=? WHERE id=?", (json.dumps(tags, ensure_ascii=False), vid))
+            if text is not None:
+                self.db.execute("UPDATE videos SET reason_text=? WHERE id=?", (text, vid))
+            if audio is not None:
+                self.db.execute("UPDATE videos SET reason_audio=? WHERE id=?", (audio, vid))
+            self.db.commit()
+
+    def recent_titles(self, n=20):
+        with self.lock:
+            return [r["title"] for r in self.db.execute("SELECT title FROM videos ORDER BY id DESC LIMIT ?", (n,))]
+
+    def votes(self, status, n):
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT title,description,tags,reason_tags,reason_text FROM videos WHERE status=? "
+                "ORDER BY voted DESC LIMIT ?", (status, n)).fetchall()
+        return [dict(r) for r in rows]
+
+    def total_votes(self):
+        return self.count("liked") + self.count("disliked")

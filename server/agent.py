@@ -1,0 +1,142 @@
+"""L'agente creativo: Qwen (via Ollama) inventa le idee e impara dai pollici su/giù e dai motivi."""
+import json, re, urllib.request
+
+SYSTEM = """You are the creative director of a funny TikTok channel. The star is ONE real person, who appears in the start image (a face photo). You invent short, absurd, visual, instantly-funny 10-second vertical videos starring that person. An AI video model turns your text into two consecutive 5-second clips.
+
+Rules:
+- One clear gag per video, with a strong visual hook in the first second.
+- Prefer physical comedy, absurd situations, surprising escalation, relatable humor and TikTok formats (POV, "when you...", fake news report, cooking disaster, fake product ad, sports commentary, unexpected visitor, tiny/giant things, ...).
+- Never nudity, gore, real celebrities or politicians, hate. Keep it playful.
+- Always refer to the star as "the same person from the start image" (never invent a different face). Do not describe his/her face.
+- Clip 1 sets up the gag. Clip 2 continues DIRECTLY from the last frame of clip 1 and delivers the punchline.
+- DANCE / TREND videos: describe the choreography concretely (full-body vertical framing, specific moves, rhythm, repeated beat) and put the music in "Sound:" as a STYLE with tempo (e.g. "upbeat afrobeat, 110 bpm, bass-heavy beat"). Never name a copyrighted song, artist or lyrics: the video model creates its own music.
+- Each clip prompt: English, 60-110 words: scene, action, camera (vertical handheld smartphone footage), lighting, then end with "Sound: ..." (ambient sounds, sound effects, and at most one short spoken line in quotes).
+
+Reply with ONLY a JSON object, no other text:
+{"title": "short catchy title in Italian", "description": "one Italian sentence describing the gag", "tags": ["3-5 short english tags like slapstick, pov, food, animals, news-report"], "clip1": "...", "clip2": "..."}"""
+
+
+def _chat(cfg, messages, temperature=1.0, num_predict=900):
+    body = {"model": cfg["model"], "messages": messages, "stream": False, "think": False,
+            "keep_alive": 0,   # scarica Qwen dalla VRAM appena finito: serve tutta a LTX
+            "options": {"temperature": temperature, "num_ctx": 6144, "num_predict": num_predict}}
+    req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=1500) as r:
+        out = json.loads(r.read())["message"]["content"]
+    return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+
+
+def _fmt(votes):
+    """Una riga per video: titolo, tag, descrizione e (se c'e') il MOTIVO detto dall'utente."""
+    lines = []
+    for v in votes:
+        line = f"- {v['title']} ({', '.join(json.loads(v['tags'] or '[]'))}): {v['description']}"
+        why = ", ".join(json.loads(v.get("reason_tags") or "[]"))
+        if v.get("reason_text"):
+            why = (why + "; " if why else "") + '"' + v["reason_text"].strip()[:300] + '"'
+        if why:
+            line += f"\n  USER'S REASON: {why}"
+        lines.append(line)
+    return "\n".join(lines) or "- (none yet)"
+
+
+def update_profile(store):
+    """Ogni tanto Qwen riassume i gusti dell'utente in poche righe: finiscono in ogni prompt futuro."""
+    done = int(store.kv_get("profile_at", "0"))
+    total = store.total_votes()
+    if total < 6 or total - done < 8:
+        return
+    msg = (f"Videos the user LIKED (swipe right):\n{_fmt(store.votes('liked', 25))}\n\n"
+           f"Videos the user DISLIKED (swipe left):\n{_fmt(store.votes('disliked', 25))}\n\n"
+           f"Previous taste notes:\n{store.kv_get('profile', '(none)')}\n\n"
+           "Write updated taste notes in English, max 140 words, as concrete guidance for inventing the next video: "
+           "what humor styles, settings, formats, pacing, visual quality to do MORE of and what to AVOID. "
+           "The user's own stated reasons are the most reliable signal: weight them heavily. Output only the notes.")
+    store.kv_set("profile", _chat(store.cfg, [{"role": "user", "content": msg}], 0.4, 450))
+    store.kv_set("profile_at", str(total))
+    store.log("Profilo dei gusti aggiornato")
+
+
+EDIT_SYSTEM = """You are a professional TikTok video editor. The user gives a request and a short vertical video. Decide how to edit it so the result looks polished and fun.
+Reply with ONLY a JSON object:
+{"title": "short Italian title", "description": "one Italian sentence: what you did",
+ "trim_start": seconds or null, "trim_end": seconds or null,
+ "speed": number 0.5-2.0 (1.0 = unchanged),
+ "fade": true/false (fade in/out, default true for a clean result),
+ "overlay_title": "short punchy on-screen caption in the user's language, or empty string",
+ "narration": "Italian text read by a voice, ONLY if the user asked for a voice-over, else empty string",
+ "subtitles": true/false (only if narration is set or the user asked for subtitles),
+ "restyle_prompt": null, or an English prompt describing the NEW look/scene (use ONLY if the user asks to change style, setting, objects, outfit, or visual content: the AI re-renders the video following its motion),
+ "strength": number 0.6-0.93 (how much a restyle changes the video: 0.8 touch-up, 0.87 new style/objects, 0.93 reinvent),
+ "upscale": "none" or "1080p"}
+Keep the user's intent. Do not add things the user did not ask for, except tasteful fade and a short caption."""
+
+
+def make_edit_plan(store, proposal, duration):
+    msg = (f"User request: {proposal['text']}\nSource video: vertical, {duration:.1f} seconds long, has the user's face.\n"
+           "Return the edit plan JSON now.")
+    last = None
+    for _ in range(3):
+        try:
+            raw = _chat(store.cfg, [{"role": "system", "content": EDIT_SYSTEM}, {"role": "user", "content": msg}], 0.5, 700)
+            d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+            num = lambda v, lo, hi, dflt: min(max(float(v), lo), hi) if v not in (None, "") else dflt
+            rp = d.get("restyle_prompt")
+            return {"title": str(d.get("title") or "Video modificato")[:80],
+                    "description": str(d.get("description") or "")[:300],
+                    "trim_start": num(d.get("trim_start"), 0, duration, 0.0),
+                    "trim_end": num(d.get("trim_end"), 0.5, duration, duration),
+                    "speed": num(d.get("speed"), 0.5, 2.0, 1.0),
+                    "fade": bool(d.get("fade", True)),
+                    "overlay_title": str(d.get("overlay_title") or "")[:60],
+                    "narration": str(d.get("narration") or "")[:400],
+                    "subtitles": bool(d.get("subtitles", False)),
+                    "restyle_prompt": str(rp)[:900] if rp and str(rp).lower() != "null" else None,
+                    "strength": num(d.get("strength"), 0.6, 0.93, 0.87),
+                    "upscale": "1080p" if d.get("upscale") == "1080p" else "none"}
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"Qwen non ha prodotto un piano di montaggio valido: {last}")
+
+
+def make_idea(store, proposal=None):
+    """proposal = dict(text, reference) di una proposta dell'utente: ha la precedenza sull'invenzione libera."""
+    import trends
+    cfg = store.cfg
+    parts = []
+    if proposal:
+        req = "THE USER PERSONALLY REQUESTED THIS VIDEO. Make exactly this (adapt it to 10 seconds, keep the user's intent):\n" + proposal["text"]
+        if proposal.get("reference"):
+            req += "\n\nContext about the TikTok link the user shared:\n" + proposal["reference"]
+        parts.append(req)
+    tr = trends.current(store)
+    if tr:
+        parts.append("Currently viral on TikTok (use as inspiration for formats, dances, sound styles; adapt, do not copy):\n" + tr)
+    if store.kv_get("profile"):
+        parts.append("What this user likes (learned from their swipes and reasons):\n" + store.kv_get("profile"))
+    liked = store.votes("liked", 6)
+    if liked:
+        parts.append("Recent videos they LIKED (same spirit, not the same idea):\n" + _fmt(liked))
+    bad = store.votes("disliked", 6)
+    if bad:
+        parts.append("Recent videos they DISLIKED (avoid this kind):\n" + _fmt(bad))
+    if cfg.get("notes"):
+        parts.append("Extra instructions from the user:\n" + cfg["notes"])
+    parts.append("Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(20)))
+    parts.append("Turn the user's request into the JSON now." if proposal else "Invent a NEW video idea now. JSON only.")
+    last = None
+    for _ in range(3):
+        try:
+            raw = _chat(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}])
+            d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+            clip1, clip2 = str(d["clip1"]).strip(), str(d["clip2"]).strip()
+            if len(clip1) < 40 or len(clip2) < 40:
+                raise ValueError("prompt troppo corti")
+            return {"title": str(d.get("title") or "Senza titolo")[:80],
+                    "description": str(d.get("description") or "")[:300],
+                    "tags": [str(t)[:30] for t in (d.get("tags") or [])][:6],
+                    "clip1": clip1, "clip2": clip2}
+        except Exception as e:          # JSON rotto o Ollama in errore: riprova
+            last = e
+    raise RuntimeError(f"Qwen non ha prodotto un'idea valida: {last}")
