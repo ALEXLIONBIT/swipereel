@@ -14,7 +14,7 @@ Rules:
 - Each clip prompt: English, 60-110 words: scene, action, camera (vertical handheld smartphone footage), lighting, then end with "Sound: ..." (ambient sounds, sound effects, and at most one short spoken line in quotes).
 
 Reply with ONLY a JSON object, no other text:
-{"title": "short catchy title in Italian", "description": "one Italian sentence describing the gag", "tags": ["3-5 short english tags like slapstick, pov, food, animals, news-report"], "clip1": "...", "clip2": "..."}"""
+{"title": "short catchy title in Italian", "description": "one Italian sentence describing the gag", "why": "2-3 sentences IN ITALIAN, first person: what you took into account (the user's taste, their reasons, trends, their proposal) and why you think this will make them laugh", "tags": ["3-5 short english tags like slapstick, pov, food, animals, news-report"], "clip1": "...", "clip2": "..."}"""
 
 
 def _chat(cfg, messages, temperature=1.0, num_predict=900):
@@ -57,6 +57,7 @@ def update_profile(store):
     store.kv_set("profile", _chat(store.cfg, [{"role": "user", "content": msg}], 0.4, 450))
     store.kv_set("profile_at", str(total))
     store.log("Profilo dei gusti aggiornato")
+    store.think("profilo", "Ho aggiornato quello che ho capito dei tuoi gusti", store.kv_get("profile", ""))
 
 
 EDIT_SYSTEM = """You are a professional TikTok video editor. The user gives a request and a short vertical video. Decide how to edit it so the result looks polished and fun.
@@ -123,6 +124,7 @@ def describe_face(store, path):
     if text:
         store.kv_set(key, text)
         store.log("Foto descritta: " + text[:100])
+        store.think("volto", "Ho guardato la tua foto", text)
     return text
 
 
@@ -164,6 +166,7 @@ def make_idea(store, proposal=None, face_desc=""):
                 raise ValueError("prompt troppo corti")
             return {"title": str(d.get("title") or "Senza titolo")[:80],
                     "description": str(d.get("description") or "")[:300],
+                    "why": str(d.get("why") or "")[:600],
                     "tags": [str(t)[:30] for t in (d.get("tags") or [])][:6],
                     "clip1": clip1, "clip2": clip2}
         except Exception as e:          # JSON rotto o Ollama in errore: riprova

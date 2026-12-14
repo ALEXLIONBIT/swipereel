@@ -46,6 +46,8 @@ class Store:
               video_title TEXT, info TEXT, status TEXT DEFAULT 'open');
             CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS log(t REAL, msg TEXT);
+            CREATE TABLE IF NOT EXISTS thoughts(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, kind TEXT, title TEXT, body TEXT);
             """)
             # motivo del voto: chip scelti, testo scritto/trascritto dal vocale, file audio
             for tbl, col in (("videos", "reason_tags TEXT"), ("videos", "reason_text TEXT"),
@@ -88,6 +90,19 @@ class Store:
     def recent_log(self, n=30):
         with self.lock:
             return [dict(r) for r in self.db.execute("SELECT t,msg FROM log ORDER BY t DESC LIMIT ?", (n,))]
+
+    # --- pensieri dell'agente: cosa pensa e cosa fa (sezione "Thinking" dell'app) ---------
+    def think(self, kind, title, body=""):
+        with self.lock:
+            self.db.execute("INSERT INTO thoughts(t,kind,title,body) VALUES(?,?,?,?)",
+                            (time.time(), kind, title[:200], (body or "")[:4000]))
+            self.db.execute("DELETE FROM thoughts WHERE t < ?", (time.time() - 3 * 86400,))
+            self.db.commit()
+
+    def thoughts(self, after=0, limit=60):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM thoughts WHERE id>? ORDER BY id DESC LIMIT ?", (after, limit)).fetchall()
+        return [dict(r) for r in rows]
 
     # --- video --------------------------------------------------------------
     def add_video(self, title, description, tags, clip1, clip2, file):

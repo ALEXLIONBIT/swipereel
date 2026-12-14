@@ -44,6 +44,7 @@ class Worker(threading.Thread):
                 self.errors += 1
                 wait = min(300, 20 * 2 ** self.errors)
                 self.store.log(f"ERRORE: {e} (riprovo tra {wait}s)")
+                self.store.think("errore", "Qualcosa è andato storto, riprovo", f"{e}\n\nRiprovo tra {wait} secondi.")
                 self.set("errore", f"{e} - riprovo tra {wait}s")
                 self.sleep(wait)
 
@@ -94,6 +95,10 @@ class Worker(threading.Thread):
                 s.finish_proposal(prop["id"], status="failed")
             raise
         s.log(f"Idea{' (tua proposta)' if prop else ''}: {idea['title']}")
+        s.think("idea", ("Ho letto la tua proposta e ne ho fatto: " if prop else "Nuova idea: ") + idea["title"],
+                (idea["why"] + "\n\n" if idea.get("why") else "") + idea["description"] +
+                "\n\n🎬 Scena 1: " + idea["clip1"] + "\n\n🎬 Scena 2: " + idea["clip2"] +
+                "\n\n#" + " #".join(idea["tags"]))
         if not cfg["enabled"]:
             return
 
@@ -105,6 +110,7 @@ class Worker(threading.Thread):
         if prop:
             s.finish_proposal(prop["id"], vid)
         s.log(f"Video #{vid} pronto: {idea['title']}")
+        s.think("video", f"Video pronto: {idea['title']}", "È in coda sul telefono, aspetta il tuo giudizio.")
         self.errors = 0
 
     def free_comfy(self):
@@ -117,6 +123,9 @@ class Worker(threading.Thread):
 
     def render(self, idea, face):
         cfg = self.store.cfg
+        self.store.think("render", "Passo a LTX: genero il video",
+                         f"Foto usata: {os.path.basename(face)}\nDurata: {cfg['seconds']} s, {cfg['width']}x{cfg['height']}. "
+                         "Scarico Qwen dalla GPU e accendo ComfyUI.")
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
         cmd = [PY, "-I", LONG, "--image", face, "--seconds", str(cfg["seconds"]),
                "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
@@ -138,6 +147,8 @@ class Worker(threading.Thread):
             self.set("idea", "Qwen pianifica il montaggio...")
             plan = agent.make_edit_plan(s, prop, dur)
             s.log(f"Montaggio: {plan['title']} ({'ri-rendering AI' if plan['restyle_prompt'] else 'solo montaggio'})")
+            s.think("montaggio", "Piano di montaggio: " + plan["title"],
+                    f"Tua richiesta: {prop['text']}\n\n" + json.dumps(plan, ensure_ascii=False, indent=1))
             out = self.render_edit(plan, prop["source"], has_audio)
         except Exception:
             s.finish_proposal(prop["id"], status="failed")

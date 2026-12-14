@@ -226,6 +226,12 @@ async def reason(id: int = Form(...), tags: str = Form("[]"), text: str = Form("
     return {"ok": True}
 
 
+@app.get("/api/thoughts")
+def thoughts(after: int = 0, limit: int = 60):
+    """Cosa pensa e cosa fa l'agente, dal più recente. 'now' è lo stato in tempo reale."""
+    return {"now": worker.state, "enabled": store.cfg["enabled"], "items": store.thoughts(after, min(limit, 200))}
+
+
 # --- segnalazioni: "cosa non va" dall'app ------------------------------------------------------------------
 @app.post("/api/reports")
 def add_report(text: str = Form(""), video_id: int = Form(0), info: str = Form(""), audio: UploadFile = File(None)):

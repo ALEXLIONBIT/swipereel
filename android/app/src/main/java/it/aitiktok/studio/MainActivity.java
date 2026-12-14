@@ -29,6 +29,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -226,11 +227,13 @@ public class MainActivity extends Activity {
             });
         });
         bar.addView(agentSw);
-        TextView bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️");
+        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️");
+        bThink.setOnClickListener(v -> showThinking());
         bRep.setOnClickListener(v -> showReport());
         bProp.setOnClickListener(v -> showProposal(0, ""));
         bLiked.setOnClickListener(v -> showLiked());
         bSet.setOnClickListener(v -> showSettings());
+        bar.addView(bThink);
         bar.addView(bRep);
         bar.addView(bProp);
         bar.addView(bLiked);
@@ -461,6 +464,104 @@ public class MainActivity extends Activity {
             ensureDownloads();
             busy = false;
         }).start();
+    }
+
+    // ------------------------------------------------------------------ 🧠 Thinking: cosa pensa e cosa fa l'agente
+    void showThinking() {
+        dismissReason(true);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout root = vbox();
+        root.setPadding(dp(14), dp(6), dp(14), dp(10));
+        sv.addView(root);
+        TextView now = text("Carico...", 14, Color.WHITE, true);
+        now.setPadding(dp(12), dp(10), dp(12), dp(10));
+        now.setBackground(rounded(CARD, 12));
+        root.addView(now, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout list = vbox();
+        root.addView(list, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("🧠 Cosa pensa l'agente").setView(sv)
+                .setPositiveButton("Chiudi", null).create();
+        final int[] topId = {-1};
+        final String[] topNow = {""};
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!dlg.isShowing()) return;
+            Api.async(() -> new JSONObject(Api.get("/api/thoughts?limit=40")), (o, e) -> {
+                if (dlg.isShowing()) {
+                    if (e == null) {
+                        JSONObject st = o.optJSONObject("now");
+                        String ph = st == null ? "" : st.optString("phase");
+                        String det = st == null ? "" : st.optString("detail");
+                        int pr = st == null ? 0 : st.optInt("progress");
+                        boolean on = o.optBoolean("enabled");
+                        now.setText((on ? "● " : "○ ") + phaseName(ph) + (det.isEmpty() ? "" : "\n" + det)
+                                + (pr > 0 && "video".equals(ph) ? "\n" + pr + "%" : ""));
+                        now.setTextColor(on ? OK : MUT);
+                        JSONArray items = o.optJSONArray("items");
+                        int newTop = items != null && items.length() > 0 ? items.optJSONObject(0).optInt("id") : 0;
+                        if (newTop != topId[0] && items != null) {
+                            topId[0] = newTop;
+                            list.removeAllViews();
+                            if (items.length() == 0) list.addView(text("\nNessun pensiero ancora: accendi l'agente e aspetta la prima idea.", 13, MUT, false));
+                            for (int i = 0; i < items.length(); i++) list.addView(thoughtCard(items.optJSONObject(i)));
+                        }
+                    }
+                    ui.postDelayed(tick[0], 3000);
+                }
+            });
+        };
+        dlg.show();
+        tick[0].run();
+    }
+
+    String phaseName(String ph) {
+        switch (ph) {
+            case "idea": return "Sto pensando a una gag";
+            case "video": return "LTX sta generando il video";
+            case "coda_piena": return "In pausa: hai già tanti video da giudicare";
+            case "serve_foto": return "Mi serve una tua foto (dal PC)";
+            case "disco_pieno": return "In pausa: disco quasi pieno";
+            case "errore": return "Errore, riprovo";
+            default: return "Spento";
+        }
+    }
+
+    View thoughtCard(JSONObject it) {
+        String kind = it.optString("kind");
+        String icon = "💡";
+        switch (kind) {
+            case "volto": icon = "📷"; break;
+            case "profilo": icon = "🧬"; break;
+            case "render": icon = "🎞️"; break;
+            case "video": icon = "✅"; break;
+            case "montaggio": icon = "✂️"; break;
+            case "errore": icon = "⚠️"; break;
+            default: break;
+        }
+        LinearLayout c = vbox();
+        c.setPadding(dp(12), dp(10), dp(12), dp(10));
+        c.setBackground(rounded(CARD, 12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(8), 0, 0);
+        c.setLayoutParams(lp);
+        long ms = (long) (it.optDouble("t") * 1000);
+        c.addView(text(icon + "  " + new java.text.SimpleDateFormat("HH:mm", java.util.Locale.ITALY).format(new java.util.Date(ms)), 11, MUT, false));
+        c.addView(text(it.optString("title"), 15, Color.WHITE, true));
+        String body = it.optString("body");
+        if (!body.isEmpty()) {
+            TextView b = text(body, 13, 0xFFC9CEDB, false);
+            b.setPadding(0, dp(4), 0, 0);
+            b.setMaxLines(5);
+            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            boolean[] open = {false};
+            c.setOnClickListener(v -> {
+                open[0] = !open[0];
+                b.setMaxLines(open[0] ? 200 : 5);
+            });
+            c.addView(b);
+            if (body.length() > 220) c.addView(text("tocca per leggere tutto", 11, ACC, false));
+        }
+        return c;
     }
 
     // ------------------------------------------------------------------ segnalazioni
@@ -881,7 +982,7 @@ public class MainActivity extends Activity {
 
     TextView iconBtn(String s) {
         TextView t = text(s, 22, Color.WHITE, false);
-        t.setPadding(dp(10), dp(4), dp(10), dp(4));
+        t.setPadding(dp(6), dp(4), dp(6), dp(4));
         return t;
     }
 
