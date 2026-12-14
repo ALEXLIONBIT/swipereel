@@ -706,12 +706,31 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ segnalazioni
     void showReport() {
         dismissReason(true);
-        final Item watching = (current != null && !current.trend) ? current : null;
+        final Item watching0 = (current != null && !current.trend) ? current : null;
+        final Item watching = watching0;
         LinearLayout l = vbox();
         l.setPadding(dp(20), dp(8), dp(20), dp(8));
-        l.addView(text(watching != null
-                ? "Scrivi o racconta cosa non va. Il video che stai guardando («" + watching.title + "») verrà tolto."
-                : "Scrivi o racconta cosa non va nell'app.", 13, MUT, false));
+        final boolean[] aboutVideo = {watching != null};
+        final TextView hint = text("", 13, MUT, false);
+        final TextView optVideo = button("🎬 Questo video", LINE);
+        final TextView optOther = button("📱 Altro, non il video", LINE);
+        Runnable paint = () -> {
+            optVideo.setBackground(rounded(aboutVideo[0] ? ACC : LINE, 12));
+            optOther.setBackground(rounded(aboutVideo[0] ? LINE : ACC, 12));
+            hint.setText(aboutVideo[0]
+                    ? "Scrivi o racconta cosa non va nel video «" + (watching != null ? watching.title : "") + "». Verrà tolto."
+                    : "Scrivi o racconta cosa non va nell'app (o in altro). Il video resta dov'è.");
+        };
+        if (watching != null) {
+            LinearLayout row = new LinearLayout(this);
+            row.addView(optVideo, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(optOther, new LinearLayout.LayoutParams(0, -2, 1));
+            optVideo.setOnClickListener(v -> { aboutVideo[0] = true; paint.run(); });
+            optOther.setOnClickListener(v -> { aboutVideo[0] = false; paint.run(); });
+            l.addView(row);
+        }
+        paint.run();
+        l.addView(hint);
         EditText in = field("Cosa non va?");
         in.setMinLines(3);
         in.setGravity(Gravity.TOP);
@@ -727,20 +746,22 @@ public class MainActivity extends Activity {
         ok.setOnClickListener(v -> {
             String text = in.getText().toString().trim();
             File audio = takeRec();
-            if (text.isEmpty() && audio == null && watching == null) { toast("Scrivi o racconta cosa non va"); return; }
+            final Item target = aboutVideo[0] ? watching : null;
+            if (text.isEmpty() && audio == null && target == null) { toast("Scrivi o racconta cosa non va"); return; }
             ok.setEnabled(false);
             ok.setText("Invio...");
             Map<String, String> f = new HashMap<>();
             f.put("text", text);
-            f.put("video_id", String.valueOf(watching != null ? watching.id : 0));
-            f.put("info", "app 1.6; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+            f.put("video_id", String.valueOf(target != null ? target.id : 0));
+            f.put("scope", target != null ? "video" : "altro");
+            f.put("info", "app 1.8; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
                     + "; stato: " + statusTv.getText());
             Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
                 if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
                 if (audio != null) audio.delete();
-                toast("Segnalazione inviata ✓" + (watching != null ? " — video tolto" : ""));
+                toast("Segnalazione inviata ✓" + (target != null ? " — video tolto" : ""));
                 dlg.dismiss();
-                if (watching != null) removeFromFeed(watching);
+                if (target != null) removeFromFeed(target);
             });
         });
     }
