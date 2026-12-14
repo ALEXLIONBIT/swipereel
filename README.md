@@ -17,6 +17,11 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 - **Scroll infinito**: scorri verso l'alto per passare oltre senza giudicare; i video non giudicati ritornano in un giro continuo, come su TikTok.
 - **🧠 Thinking**: cosa pensa e cosa fa l'agente in diretta (fase attuale, idea con il suo «perché» in prima persona, scene scritte per LTX, profilo dei tuoi gusti, errori). Tocca una scheda per leggerla tutta.
 - **❤️ Galleria dei preferiti**: i video salvati in una griglia con le miniature; tocca per guardarli, salvarli nella galleria del telefono o farli modificare dall'AI.
+- **Bozze e HD**: ogni video nasce come bozza (veloce). Solo se lo metti 👍 viene rifatto in alta qualità (1080p, Real-ESRGAN) in background.
+- **Foto assurde**: ogni tanto, al posto del video, una foto folle (una mucca in ufficio, un rinoceronte volante) generata con Z-Image. Si giudicano nello stesso swipe; la quota si regola con `photo_share`.
+- **Schede trend, balli e musica**: l'agente le elenca e ti chiede «ti piace?» nello stesso swipe, con un'anteprima del ritmo (sintetizzata: stile e tempo, non la canzone originale). Le risposte guidano le idee. Se non rispondi, le schede scadono dopo 2 ore e l'agente va avanti da solo.
+- **🔔 Squillo**: un servizio in background ti fa suonare il telefono (suoneria ripetuta fino a 1 minuto) quando c'è una domanda nuova, anche con l'app chiusa; per i video nuovi c'è una notifica normale. Serve essere sulla stessa rete del PC.
+- **🗑 Elimina dai preferiti**: scegli le miniature da eliminare, oppure «Vecchi…» (oltre 7 o 30 giorni, tutti tranne gli ultimi 10). L'agente ricorda comunque che ti erano piaciuti.
 - **🚩 Report**: tocca la bandierina in alto, scrivi o racconta cosa non va. Il video che stai guardando viene tolto dal feed e cancellato, e la segnalazione compare nel pannello PC ("Segnalazioni dal telefono").
 - **Ambienti e vestiti sempre diversi**: la tua testa viene ritagliata dal muro della foto e messa sopra l'ambiente della gag (generato con Z-Image); i vestiti li sceglie la gag, non la foto. Serve una foto con sfondo uniforme; se il ritaglio non è affidabile si usa la foto originale.
 - **Il tuo volto**: la foto viene descritta da un modello di visione (capelli, vestiti, sfondo) e l'agente scrive scene in primo piano, con il viso sempre visibile.

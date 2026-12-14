@@ -14,6 +14,7 @@ DEFAULTS = {
     "token": "",
     "model": "coffeemeist3r/qwen4-35b-iq2xxs:latest",
     "ollama_url": "http://127.0.0.1:11434",
+    "photo_share": 0.3,       # quota di FOTO assurde (0 = solo video, 1 = solo foto)
     "max_queue": 30,          # il worker si mette in pausa con tanti video non ancora giudicati
     "min_free_gb": 8,         # si ferma se il disco ha meno spazio libero
     "seconds": 10,
@@ -46,12 +47,16 @@ class Store:
               video_title TEXT, info TEXT, status TEXT DEFAULT 'open');
             CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS log(t REAL, msg TEXT);
+            CREATE TABLE IF NOT EXISTS trendcards(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, kind TEXT, title TEXT, description TEXT,
+              status TEXT DEFAULT 'pending', voted REAL);
             CREATE TABLE IF NOT EXISTS thoughts(
               id INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, kind TEXT, title TEXT, body TEXT);
             """)
             # motivo del voto: chip scelti, testo scritto/trascritto dal vocale, file audio
             for tbl, col in (("videos", "reason_tags TEXT"), ("videos", "reason_text TEXT"),
-                             ("videos", "reason_audio TEXT"), ("proposals", "source TEXT")):
+                             ("videos", "reason_audio TEXT"), ("proposals", "source TEXT"),
+                             ("videos", "hq INTEGER DEFAULT 0"), ("videos", "kind TEXT DEFAULT 'video'"), ("videos", "deleted INTEGER DEFAULT 0"), ("trendcards", "genre TEXT"), ("trendcards", "bpm INTEGER")):
                 try:
                     self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN {col}")
                 except sqlite3.OperationalError:
@@ -105,11 +110,11 @@ class Store:
         return [dict(r) for r in rows]
 
     # --- video --------------------------------------------------------------
-    def add_video(self, title, description, tags, clip1, clip2, file):
+    def add_video(self, title, description, tags, clip1, clip2, file, kind="video"):
         with self.lock:
             cur = self.db.execute(
-                "INSERT INTO videos(created,title,description,tags,clip1,clip2,file) VALUES(?,?,?,?,?,?,?)",
-                (time.time(), title, description, json.dumps(tags, ensure_ascii=False), clip1, clip2, file))
+                "INSERT INTO videos(created,title,description,tags,clip1,clip2,file,kind) VALUES(?,?,?,?,?,?,?,?)",
+                (time.time(), title, description, json.dumps(tags, ensure_ascii=False), clip1, clip2, file, kind))
             self.db.commit()
             return cur.lastrowid
 
@@ -121,7 +126,7 @@ class Store:
     def list(self, status, limit=50, order="ASC"):
         with self.lock:
             rows = self.db.execute(
-                f"SELECT * FROM videos WHERE status=? ORDER BY id {order} LIMIT ?", (status, limit)).fetchall()
+                f"SELECT * FROM videos WHERE status=? AND COALESCE(deleted,0)=0 ORDER BY id {order} LIMIT ?", (status, limit)).fetchall()
         return [dict(r) for r in rows]
 
     def count(self, status):
@@ -135,6 +140,64 @@ class Store:
             else:
                 self.db.execute("UPDATE videos SET status=?, voted=? WHERE id=?", (status, time.time(), vid))
             self.db.commit()
+
+    def mark_deleted(self, vid):
+        """Eliminato dai preferiti: sparisce dalle liste, ma il 'mi piace' resta come segnale per l'agente."""
+        with self.lock:
+            self.db.execute("UPDATE videos SET deleted=1 WHERE id=?", (vid,))
+            self.db.commit()
+
+    # --- bozze -> alta qualita': solo i video piaciuti vengono rifatti in HD ---------------------
+    def next_hq(self):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM videos WHERE status='liked' AND COALESCE(hq,0)=0 AND COALESCE(deleted,0)=0 ORDER BY voted LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+    def set_hq(self, vid, file, ok=True):
+        with self.lock:
+            self.db.execute("UPDATE videos SET file=?, hq=? WHERE id=?", (file, 1 if ok else -1, vid))
+            self.db.commit()
+
+    # --- schede trend / balli / musica: l'agente le elenca, tu rispondi con lo swipe -----------------
+    def add_trendcard(self, kind, title, description, genre="", bpm=0):
+        with self.lock:
+            if self.db.execute("SELECT 1 FROM trendcards WHERE lower(title)=lower(?)", (title,)).fetchone():
+                return None
+            cur = self.db.execute("INSERT INTO trendcards(created,kind,title,description,genre,bpm) VALUES(?,?,?,?,?,?)",
+                                  (time.time(), kind, title[:80], description[:400], genre, int(bpm or 0)))
+            self.db.commit()
+            return cur.lastrowid
+
+    def trendcards(self, status="pending", limit=50):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM trendcards WHERE status=? ORDER BY id LIMIT ?", (status, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_trendcard(self, tid):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM trendcards WHERE id=?", (tid,)).fetchone()
+        return dict(r) if r else None
+
+    def expire_trendcards(self, max_age=2 * 3600):
+        """Domande rimaste senza risposta: scadono e l'agente va avanti da solo coi suoi gusti."""
+        with self.lock:
+            n = self.db.execute("UPDATE trendcards SET status='expired' WHERE status='pending' AND created < ?",
+                                (time.time() - max_age,)).rowcount
+            self.db.commit()
+        return n
+
+    def count_trendcards(self, status="pending"):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM trendcards WHERE status=?", (status,)).fetchone()[0]
+
+    def vote_trendcard(self, tid, status):
+        with self.lock:
+            self.db.execute("UPDATE trendcards SET status=?, voted=? WHERE id=? AND status='pending'", (status, time.time(), tid))
+            self.db.commit()
+
+    def known_trend_titles(self, n=60):
+        with self.lock:
+            return [r[0] for r in self.db.execute("SELECT title FROM trendcards ORDER BY id DESC LIMIT ?", (n,))]
 
     # --- segnalazioni dall'app (cosa non va): le leggo per correggere --------------------------
     def add_report(self, text, video_id=0, video_title="", info=""):

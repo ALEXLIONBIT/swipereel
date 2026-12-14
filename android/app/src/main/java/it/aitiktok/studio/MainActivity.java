@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
@@ -54,10 +55,11 @@ import java.util.Set;
 public class MainActivity extends Activity {
     static final int BG = 0xFF0F1115, CARD = 0xFF181B22, LINE = 0xFF2A2F3B, ACC = 0xFF7C5CFF, OK = 0xFF3DDC84,
             BAD = 0xFFFF5D6C, MUT = 0xFF8B93A7;
-    static final int REQ_MIC = 7, REQ_VIDEO = 8;
+    static final int REQ_MIC = 7, REQ_VIDEO = 8, REQ_NOTIF = 9;
+    static volatile boolean foreground;     // l'app e' aperta davanti a te: niente squilli
     static final int DIALOG = android.R.style.Theme_DeviceDefault_Dialog_Alert;
 
-    static class Item { int id; String title = "", desc = ""; File file; boolean downloading, ready; }
+    static class Item { int id; String title = "", desc = "", kind = ""; File file; boolean downloading, ready, trend, photo; }
 
     SharedPreferences prefs;
     final Handler ui = new Handler(Looper.getMainLooper());
@@ -71,6 +73,11 @@ public class MainActivity extends Activity {
     Switch agentSw;
     final List<Item> queue = new ArrayList<>();
     final Set<Integer> seen = new HashSet<>();
+    final Set<Integer> seenTrend = new HashSet<>();
+    LinearLayout trendBox;
+    MediaPlayer preview;
+    android.widget.ImageView photoView;
+    TextView trendKind, trendTitle, trendDesc, draftTag;
     Item current;
     boolean busy, suppressSw, active, paused;
 
@@ -128,6 +135,7 @@ public class MainActivity extends Activity {
         Api.base = "http://" + host;
         Api.token = prefs.getString("token", "");
         showMain();
+        startWatch();
     }
 
     /** aitiktok://IP:PORTA/CODICE (QR del PC) */
@@ -143,16 +151,54 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         active = true;
+        foreground = true;
         if (card != null) { startLoops(); if (current != null && !paused) video.start(); }
     }
 
     @Override protected void onPause() {
         super.onPause();
         active = false;
+        foreground = false;
+        stopPreview();
         ui.removeCallbacks(pollR);
         ui.removeCallbacks(feedR);
         if (video != null && video.isPlaying()) video.pause();
         cancelRec();
+    }
+
+    /** Servizio in ascolto + permesso per le notifiche (Android 13+). */
+    void startWatch() {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        try { WatchService.startWatch(this); } catch (Exception e) { toast("Notifiche non attive: " + e.getMessage()); }
+    }
+
+    /** Anteprima audio (loop di 4 battute) della scheda trend: parte da sola e si ferma quando cambi scheda. */
+    void playPreview(Item t) {
+        stopPreview();
+        Api.async(() -> {
+            File f = new File(getCacheDir(), "beat" + t.id + ".wav");
+            if (!f.exists() || f.length() == 0) Api.download("/api/trendcards/" + t.id + "/audio", f);
+            return f;
+        }, (f, e) -> {
+            if (e != null || current != t || !active) return;
+            try {
+                stopPreview();
+                preview = new MediaPlayer();
+                preview.setDataSource(f.getPath());
+                preview.setLooping(true);
+                preview.setOnPreparedListener(MediaPlayer::start);
+                preview.prepareAsync();
+            } catch (Exception ex) { preview = null; }
+        });
+    }
+
+    void stopPreview() {
+        if (preview != null) {
+            try { preview.stop(); } catch (Exception ignored) { }
+            preview.release();
+            preview = null;
+        }
     }
 
     void startLoops() {
@@ -250,6 +296,10 @@ public class MainActivity extends Activity {
         card.setClipToOutline(true);
         video = new VideoView(this);
         card.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        photoView = new android.widget.ImageView(this);
+        photoView.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        photoView.setVisibility(View.GONE);
+        card.addView(photoView, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout cap = vbox();
         cap.setPadding(dp(16), dp(40), dp(16), dp(16));
         GradientDrawable scrim = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xCC000000});
@@ -259,6 +309,36 @@ public class MainActivity extends Activity {
         cap.addView(capTitle);
         cap.addView(capDesc);
         card.addView(cap, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        trendBox = vbox();
+        trendBox.setGravity(Gravity.CENTER);
+        trendBox.setPadding(dp(28), dp(28), dp(28), dp(28));
+        trendBox.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF2B1A66, 0xFF7C5CFF, 0xFFE0408A}));
+        trendKind = text("", 54, Color.WHITE, false);
+        trendKind.setGravity(Gravity.CENTER);
+        trendTitle = text("", 26, Color.WHITE, true);
+        trendTitle.setGravity(Gravity.CENTER);
+        trendTitle.setPadding(0, dp(10), 0, dp(10));
+        trendDesc = text("", 16, 0xFFEFEAFF, false);
+        trendDesc.setGravity(Gravity.CENTER);
+        TextView snd = text("🔊 Anteprima del ritmo (stile e tempo, non la canzone originale)", 12, 0xFFEFEAFF, false);
+        snd.setGravity(Gravity.CENTER);
+        snd.setPadding(0, dp(18), 0, 0);
+        TextView q = text("Ti piace? ➡ sì   ·   ⬅ no", 14, Color.WHITE, true);
+        q.setGravity(Gravity.CENTER);
+        q.setPadding(0, dp(24), 0, 0);
+        trendBox.addView(trendKind);
+        trendBox.addView(trendTitle);
+        trendBox.addView(trendDesc);
+        trendBox.addView(snd);
+        trendBox.addView(q);
+        trendBox.setVisibility(View.GONE);
+        card.addView(trendBox, new FrameLayout.LayoutParams(-1, -1));
+        draftTag = text("BOZZA", 11, Color.WHITE, true);
+        draftTag.setPadding(dp(8), dp(3), dp(8), dp(3));
+        draftTag.setBackground(rounded(0x99000000, 8));
+        FrameLayout.LayoutParams dtp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        dtp.setMargins(0, 0, dp(12), dp(14));
+        card.addView(draftTag, dtp);
         stampUp = stamp("👍 TOP", OK, -14f);
         stampNo = stamp("👎 NOPE", BAD, 14f);
         card.addView(stampUp, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
@@ -335,9 +415,35 @@ public class MainActivity extends Activity {
                 it.id = o.optInt("id");
                 it.title = o.optString("title");
                 it.desc = o.optString("description");
+                it.photo = "photo".equals(o.optString("kind"));
                 queue.add(it);
             }
             ensureDownloads();
+            showTop();
+            refreshTrends();
+        });
+    }
+
+    /** Una scheda "ti piace questa musica / questo trend?" ogni due video, nello stesso swipe. */
+    void refreshTrends() {
+        boolean has = false;
+        for (Item q : queue) if (q.trend) { has = true; break; }
+        if (has) return;
+        Api.async(() -> new JSONArray(Api.get("/api/trendcards?limit=2")), (arr, e) -> {
+            if (e != null || arr == null || card == null) return;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null || !seenTrend.add(o.optInt("id"))) continue;
+                Item it = new Item();
+                it.id = o.optInt("id");
+                it.trend = true;
+                it.ready = true;
+                it.kind = o.optString("kind");
+                it.title = o.optString("title");
+                it.desc = o.optString("description");
+                queue.add(Math.min(queue.size(), 2), it);
+                break;
+            }
             showTop();
         });
     }
@@ -346,10 +452,10 @@ public class MainActivity extends Activity {
         int n = 0;
         for (Item it : queue) {
             if (n++ >= 3) break;
-            if (it.ready || it.downloading) continue;
+            if (it.trend || it.ready || it.downloading) continue;
             it.downloading = true;
             Api.async(() -> {
-                File f = new File(getCacheDir(), "v" + it.id + ".mp4");
+                File f = new File(getCacheDir(), "v" + it.id + (it.photo ? ".png" : ".mp4"));
                 Api.download("/api/video/" + it.id, f);
                 return f;
             }, (f, e) -> {
@@ -384,6 +490,38 @@ public class MainActivity extends Activity {
         if (current == t) return;
         current = t;
         resetCard();
+        if (t.trend) {
+            video.stopPlayback();
+            video.setVisibility(View.INVISIBLE);
+            trendBox.setVisibility(View.VISIBLE);
+            draftTag.setVisibility(View.GONE);
+            photoView.setVisibility(View.GONE);
+            playPreview(t);
+            trendKind.setText("dance".equals(t.kind) ? "💃" : "music".equals(t.kind) ? "🎵" : "🔥");
+            trendTitle.setText(t.title);
+            trendDesc.setText(t.desc);
+            capTitle.setText("");
+            capDesc.setText("dance".equals(t.kind) ? "Ballo di TikTok" : "music".equals(t.kind) ? "Musica / suono" : "Trend / formato");
+            return;
+        }
+        stopPreview();
+        trendBox.setVisibility(View.GONE);
+        draftTag.setVisibility(View.VISIBLE);
+        if (t.photo) {
+            video.stopPlayback();
+            video.setVisibility(View.INVISIBLE);
+            draftTag.setText("FOTO · BOZZA");
+            capTitle.setText(t.title);
+            capDesc.setText(t.desc);
+            android.graphics.BitmapFactory.Options bo = new android.graphics.BitmapFactory.Options();
+            bo.inSampleSize = 1;
+            photoView.setImageBitmap(android.graphics.BitmapFactory.decodeFile(t.file.getPath(), bo));
+            photoView.setVisibility(View.VISIBLE);
+            return;
+        }
+        draftTag.setText("BOZZA");
+        photoView.setVisibility(View.GONE);
+        video.setVisibility(View.VISIBLE);
         capTitle.setText(t.title);
         capDesc.setText(t.desc);
         paused = false;
@@ -452,6 +590,7 @@ public class MainActivity extends Activity {
     void skip() {
         if (busy || current == null || queue.isEmpty()) return;
         busy = true;
+        stopPreview();
         float h = cardHolder.getHeight();
         stampUp.setAlpha(0f);
         stampNo.setAlpha(0f);
@@ -567,7 +706,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ segnalazioni
     void showReport() {
         dismissReason(true);
-        final Item watching = current;
+        final Item watching = (current != null && !current.trend) ? current : null;
         LinearLayout l = vbox();
         l.setPadding(dp(20), dp(8), dp(20), dp(8));
         l.addView(text(watching != null
@@ -594,7 +733,7 @@ public class MainActivity extends Activity {
             Map<String, String> f = new HashMap<>();
             f.put("text", text);
             f.put("video_id", String.valueOf(watching != null ? watching.id : 0));
-            f.put("info", "app 1.3; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+            f.put("info", "app 1.6; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
                     + "; stato: " + statusTv.getText());
             Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
                 if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
@@ -639,6 +778,15 @@ public class MainActivity extends Activity {
         current = null;
         video.stopPlayback();
         resetCard();
+        if (t.trend) {
+            stopPreview();
+            Api.async(() -> Api.postJson("/api/trendcards/" + t.id + "/vote", "{\"vote\":\"" + (up ? "up" : "down") + "\"}"),
+                    (r, e) -> { if (e != null) toast("Voto non inviato: " + e.getMessage()); });
+            toast(up ? "Ok, ne farò di più così 👍" : "Ok, lo evito 👎");
+            showTop();
+            refreshFeed();
+            return;
+        }
         Api.async(() -> Api.postJson("/api/vote", "{\"id\":" + t.id + ",\"vote\":\"" + (up ? "up" : "down") + "\"}"),
                 (r, e) -> { if (e != null) toast("Voto non inviato: " + e.getMessage()); });
         if (t.file != null) t.file.delete();
@@ -881,7 +1029,12 @@ public class MainActivity extends Activity {
             grid.setPadding(dp(6), dp(4), dp(6), dp(8));
             sv.addView(grid);
             AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("❤️ I tuoi preferiti (" + arr.length() + ")")
-                    .setView(sv).setPositiveButton("Chiudi", null).create();
+                    .setView(sv).setPositiveButton("Chiudi", null).setNeutralButton("🗑 Elimina", null).create();
+            final boolean[] selecting = {false};
+            final Set<Integer> sel = new LinkedHashSet<>();
+            final Map<Integer, View> marks = new HashMap<>();       // id -> segno di selezione sulla miniatura
+            final Map<Integer, Double> created = new HashMap<>();
+            final List<Integer> order = new ArrayList<>();           // dal più nuovo al più vecchio
             final int cols = 3;
             LinearLayout row = null;
             for (int i = 0; i < arr.length(); i++) {
@@ -892,6 +1045,9 @@ public class MainActivity extends Activity {
                 final JSONObject o = arr.optJSONObject(i);
                 final int id = o.optInt("id");
                 final String title = o.optString("title");
+                final boolean isPhoto = "photo".equals(o.optString("kind"));
+                created.put(id, o.optDouble("created"));
+                order.add(id);
                 FrameLayout cell = new FrameLayout(this);
                 LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, dp(170), 1f);
                 cp.setMargins(dp(3), dp(3), dp(3), dp(3));
@@ -906,7 +1062,25 @@ public class MainActivity extends Activity {
                 cap.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 cap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xCC000000}));
                 cell.addView(cap, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
-                cell.setOnClickListener(v -> likedActions(id, title));
+                boolean hd = o.optInt("hq") == 1;
+                TextView badge = text((isPhoto ? "📷 " : "") + (hd ? "HD" : "bozza"), 10, Color.WHITE, true);
+                badge.setPadding(dp(6), dp(2), dp(6), dp(2));
+                badge.setBackground(rounded(hd ? ACC : 0x99000000, 8));
+                FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+                bp.setMargins(0, dp(6), dp(6), 0);
+                cell.addView(badge, bp);
+                TextView mark = text("✓", 30, Color.WHITE, true);
+                mark.setGravity(Gravity.CENTER);
+                mark.setBackgroundColor(0x99FF5D6C);
+                mark.setVisibility(View.GONE);
+                cell.addView(mark, new FrameLayout.LayoutParams(-1, -1));
+                marks.put(id, mark);
+                cell.setOnClickListener(v -> {
+                    if (!selecting[0]) { likedActions(id, title, isPhoto); return; }
+                    if (!sel.remove(id)) sel.add(id);
+                    mark.setVisibility(sel.contains(id) ? View.VISIBLE : View.GONE);
+                    dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setText("🗑 Elimina (" + sel.size() + ")");
+                });
                 row.addView(cell);
                 loadThumb(id, img);
                 if (i == arr.length() - 1) {                    // completa l'ultima riga con celle vuote
@@ -918,7 +1092,52 @@ public class MainActivity extends Activity {
                 }
             }
             dlg.show();
+            Button del = dlg.getButton(AlertDialog.BUTTON_NEUTRAL);
+            del.setOnClickListener(v -> {
+                if (!selecting[0]) {                                    // entra in modalità selezione
+                    selecting[0] = true;
+                    dlg.setTitle("Tocca ciò che vuoi eliminare");
+                    del.setText("🗑 Elimina (0)");
+                    Button old = dlg.getButton(AlertDialog.BUTTON_NEGATIVE);
+                    toast("Tocca le miniature, oppure usa «Vecchi…»");
+                    showOldPicker(order, created, sel, marks, del);
+                    return;
+                }
+                if (sel.isEmpty()) { toast("Tocca prima le miniature da eliminare"); return; }
+                new AlertDialog.Builder(this, DIALOG).setTitle("Eliminare " + sel.size() + (sel.size() == 1 ? " elemento?" : " elementi?"))
+                        .setMessage("Vengono cancellati dal PC e non si possono recuperare. L'agente ricorda comunque che ti erano piaciuti.")
+                        .setNegativeButton("Annulla", null)
+                        .setPositiveButton("Elimina", (d, w) -> {
+                            JSONArray ids = new JSONArray();
+                            for (int i : sel) ids.put(i);
+                            Api.async(() -> Api.postJson("/api/liked/delete", new JSONObject().put("ids", ids).toString()), (r, er) -> {
+                                if (er != null) { toast("Errore: " + er.getMessage()); return; }
+                                for (int i : sel) new File(getCacheDir(), "thumb" + i + ".jpg").delete();
+                                toast("Eliminati " + sel.size());
+                                dlg.dismiss();
+                                showLiked();
+                            });
+                        }).show();
+            });
         });
+    }
+
+    /** Scorciatoie per selezionare i vecchi: più di 7 / 30 giorni, tutti tranne gli ultimi 10, oppure tutti. */
+    void showOldPicker(List<Integer> order, Map<Integer, Double> created, Set<Integer> sel, Map<Integer, View> marks, Button del) {
+        String[] opts = {"Più vecchi di 7 giorni", "Più vecchi di 30 giorni", "Tutti tranne gli ultimi 10", "Seleziona tutti"};
+        new AlertDialog.Builder(this, DIALOG).setTitle("Scegli i vecchi da eliminare").setItems(opts, (d, w) -> {
+            sel.clear();
+            double now = System.currentTimeMillis() / 1000.0;
+            for (int i = 0; i < order.size(); i++) {
+                int id = order.get(i);
+                boolean pick = w == 0 ? now - created.get(id) > 7 * 86400 : w == 1 ? now - created.get(id) > 30 * 86400
+                        : w == 2 ? i >= 10 : true;
+                if (pick) sel.add(id);
+            }
+            for (Map.Entry<Integer, View> en : marks.entrySet()) en.getValue().setVisibility(sel.contains(en.getKey()) ? View.VISIBLE : View.GONE);
+            del.setText("🗑 Elimina (" + sel.size() + ")");
+            if (sel.isEmpty()) toast("Nessun elemento corrisponde");
+        }).setNegativeButton("Scelgo io", null).show();
     }
 
     /** Miniatura dal server, tenuta in cache sul telefono. */
@@ -934,26 +1153,28 @@ public class MainActivity extends Activity {
         });
     }
 
-    void likedActions(int id, String title) {
+    void likedActions(int id, String title, boolean photo) {
+        String[] opts = photo ? new String[]{"🖼️ Guarda e salva nella galleria"}
+                : new String[]{"▶️ Guarda e salva nella galleria", "✏️ Modifica con l'AI"};
         new AlertDialog.Builder(this, DIALOG).setTitle(title)
-                .setItems(new String[]{"▶️ Guarda e salva nella galleria", "✏️ Modifica con l'AI"}, (d, w) -> {
-                    if (w == 0) saveLiked(id, title);
+                .setItems(opts, (d, w) -> {
+                    if (w == 0) saveLiked(id, title, photo);
                     else showProposal(id, title);
                 }).show();
     }
 
-    void saveLiked(int id, String title) {
+    void saveLiked(int id, String title, boolean photo) {
         toast("Scarico...");
         Api.async(() -> {
-            File f = new File(getCacheDir(), "liked" + id + ".mp4");
+            File f = new File(getCacheDir(), "liked" + id + (photo ? ".png" : ".mp4"));
             Api.download("/api/video/" + id, f);
-            return saveToGallery(f, "AITikTok_" + id);
+            return photo ? savePhotoToGallery(f, "AITikTok_" + id) : saveToGallery(f, "AITikTok_" + id);
         }, (uri, e) -> {
             if (e != null) { toast("Errore: " + e.getMessage()); return; }
-            toast("Salvato in Filmati/AITikTok");
+            toast(photo ? "Salvata in Immagini/AITikTok" : "Salvato in Filmati/AITikTok");
             try {
                 Intent v = new Intent(Intent.ACTION_VIEW);
-                v.setDataAndType(uri, "video/mp4");
+                v.setDataAndType(uri, photo ? "image/png" : "video/mp4");
                 v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivity(v);
             } catch (Exception ignored) { }
@@ -964,7 +1185,8 @@ public class MainActivity extends Activity {
         if (current == null || current.file == null) { toast("Nessun video da salvare"); return; }
         final File f = current.file;
         final int id = current.id;
-        Api.async(() -> saveToGallery(f, "AITikTok_" + id), (uri, e) ->
+        final boolean ph = current.photo;
+        Api.async(() -> ph ? savePhotoToGallery(f, "AITikTok_" + id) : saveToGallery(f, "AITikTok_" + id), (uri, e) ->
                 toast(e == null ? "Salvato in Filmati/AITikTok" : "Errore: " + e.getMessage()));
     }
 
@@ -982,6 +1204,24 @@ public class MainActivity extends Activity {
         }
         cv.clear();
         cv.put(MediaStore.Video.Media.IS_PENDING, 0);
+        getContentResolver().update(uri, cv, null, null);
+        return uri;
+    }
+
+    Uri savePhotoToGallery(File f, String name) throws IOException {
+        ContentValues cv = new ContentValues();
+        cv.put(MediaStore.Images.Media.DISPLAY_NAME, name + ".png");
+        cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AITikTok");
+        cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+        Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+        if (uri == null) throw new IOException("galleria non disponibile");
+        try (InputStream in = new java.io.FileInputStream(f); OutputStream out = getContentResolver().openOutputStream(uri)) {
+            byte[] b = new byte[65536]; int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+        }
+        cv.clear();
+        cv.put(MediaStore.Images.Media.IS_PENDING, 0);
         getContentResolver().update(uri, cv, null, null);
         return uri;
     }

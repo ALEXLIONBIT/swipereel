@@ -1,5 +1,5 @@
 """Il ciclo che non si ferma mai: idea (Qwen) -> video (LTX) -> coda da giudicare. Si comanda con cfg['enabled']."""
-import glob, json, os, random, shutil, signal, subprocess, threading, time, urllib.request
+import contextlib, glob, json, os, random, shutil, signal, subprocess, threading, time, urllib.request
 
 import agent
 import trends
@@ -9,6 +9,8 @@ LTX_TOOLS = os.path.expanduser(os.environ.get("LTX_TOOLS", "~/ltx-tools"))
 LONG = os.path.join(LTX_TOOLS, "long_video.py")             # gestisce da solo coda GPU, VRAM, ComfyUI
 PY = os.path.expanduser(os.environ.get("COMFY_PY", "~/comfyui-venv/bin/python"))
 EDGE = os.path.join(LTX_TOOLS, "venv_tts/bin/edge-tts")     # voce narrante (facoltativa)
+UPSCALE = os.path.join(LTX_TOOLS, "upscale_video.sh")
+UPSCALE_IMG = os.path.join(LTX_TOOLS, "upscale_image.sh")
 MAKE_IMAGE = os.path.join(LTX_TOOLS, "make_image.sh")        # Z-Image Turbo (sfondi)
 COMPOSE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compose.py")
 CUTS = os.path.join(os.path.dirname(FACES), "cutouts")
@@ -60,6 +62,11 @@ class Worker(threading.Thread):
         if not self.faces():
             self.set("serve_foto", "Carica almeno una foto del tuo viso dal PC")
             return time.sleep(3)
+        if s.expire_trendcards():
+            s.log("Domande trend senza risposta: scadute, vado avanti da solo")
+        hq = s.next_hq()
+        if hq:                                      # i video piaciuti passano da bozza ad alta qualita'
+            return self.upscale_liked(hq)
         pending = s.count("pending")
         if pending >= cfg["max_queue"] and not s.next_proposal():     # una tua proposta salta la pausa
             self.set("coda_piena", f"{pending} video aspettano il tuo giudizio")
@@ -80,12 +87,21 @@ class Worker(threading.Thread):
             trends.refresh(s)
         except Exception as e:
             s.log(f"Aggiornamento trend fallito: {e}")
+        if s.count_trendcards() < 3:                # schede trend/balli/musica da farti votare nello swipe
+            self.set("idea", "Elenco balli, musiche e trend...")
+            try:
+                agent.make_trend_cards(s)
+            except Exception as e:
+                s.log(f"Elenco trend fallito: {e}")
+            self.set("idea", "Qwen sta inventando una gag...")
         prop = s.next_proposal()        # le proposte dell'utente passano davanti a tutto
         if prop and prop.get("source"):                      # proposta di MONTAGGIO di un video esistente
             if os.path.exists(prop["source"]):
                 return self.edit_proposal(prop)
             s.finish_proposal(prop["id"], status="failed")
             raise RuntimeError("Il video da modificare non esiste piu'")
+        if not prop and random.random() < s.cfg.get("photo_share", 0.3):       # ogni tanto una FOTO assurda invece del video
+            return self.make_photo()
         face = random.choice(self.faces())      # la stessa foto per l'idea e per il video
         try:
             desc = agent.describe_face(s, face)
@@ -124,6 +140,61 @@ class Worker(threading.Thread):
             urllib.request.urlopen(req, timeout=10).read()
         except Exception:
             pass
+
+    def make_photo(self):
+        """Foto assurda (mucche in ufficio, rinoceronti volanti...): Z-Image Turbo, ~15 s. Bozza ora, HD solo se ti piace."""
+        s = self.store
+        idea = agent.make_photo_idea(s)
+        s.log(f"Foto: {idea['title']}")
+        s.think("foto", "Nuova foto assurda: " + idea["title"],
+                (idea["why"] + "\n\n" if idea["why"] else "") + idea["description"] + "\n\n🖼️ Prompt: " + idea["prompt"])
+        if not s.cfg["enabled"]:
+            return
+        self.set("video", "Genero la foto...", 30)
+        prefix = f"images/swipereel_p{int(time.time())}"
+        r = subprocess.run([MAKE_IMAGE, "--prompt", idea["prompt"], "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
+                           capture_output=True, text=True, timeout=1500)
+        src = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
+        if not src or not os.path.exists(src):
+            raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
+        out = os.path.join(VIDEOS, f"p_{int(time.time())}.png")
+        shutil.copy(src, out)
+        vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["prompt"], "", out, kind="photo")
+        s.log(f"Foto #{vid} pronta: {idea['title']}")
+        s.think("video", f"Foto pronta: {idea['title']}", "È in coda sul telefono, aspetta il tuo giudizio.")
+        self.errors = 0
+
+    def upscale_liked(self, v):
+        """Bozza -> HD: Real-ESRGAN sul video gia' finito (audio e durata invariati). Solo per i video piaciuti."""
+        s = self.store
+        src = v["file"]
+        if not src or not os.path.exists(src):
+            s.set_hq(v["id"], src, ok=False)
+            return
+        photo = v.get("kind") == "photo"
+        dst = os.path.splitext(src)[0] + ("_hd.png" if photo else "_hd.mp4")
+        if os.path.exists(dst):
+            os.remove(dst)
+        s.think("hd", f"Alta qualità: {v['title']}", "Ti è piaciuto: lo rifaccio in HD (da bozza a 1080p).")
+        self.set("video", f"Alta qualità: {v['title']}", 0)
+        try:
+            if photo:
+                r = subprocess.run([UPSCALE_IMG, src, dst], capture_output=True, text=True, timeout=900)
+                out = dst if r.returncode == 0 and os.path.exists(dst) else None
+                if not out:
+                    raise RuntimeError("upscale foto fallito: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
+            else:
+                out = self.run_long([UPSCALE, src, dst], dst)
+        except Exception as e:
+            s.log(f"HD fallito per #{v['id']}: {e}")
+            s.set_hq(v["id"], src, ok=False)           # non riprovo all'infinito: resta la bozza
+            return
+        if out is None:                                 # spento a meta' lavoro: riprova dopo
+            return
+        s.set_hq(v["id"], out)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(src)
+        s.log(f"HD pronto #{v['id']}: {v['title']}")
 
     def start_frame(self, idea, face):
         """Fotogramma di partenza: la TUA testa (ritagliata dal muro della foto) sopra l'ambiente della gag, senza

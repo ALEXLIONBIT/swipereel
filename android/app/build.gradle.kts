@@ -9,8 +9,8 @@ android {
         applicationId = "it.aitiktok.studio"
         minSdk = 30
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 8
+        versionName = "1.7"
     }
     buildTypes {
         release { isMinifyEnabled = false }

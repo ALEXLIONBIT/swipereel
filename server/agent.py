@@ -4,7 +4,7 @@ import json, random, re, urllib.request
 SYSTEM = """You are the creative director of a funny TikTok channel. The star is ONE real person, who appears in the start image (a face photo). You invent short, absurd, visual, instantly-funny 10-second vertical videos starring that person. An AI video model turns your text into two consecutive 5-second clips.
 
 Rules:
-- One clear gag per video, with a strong visual hook in the first second.
+- One clear gag per video, with a strong visual hook in the first second. KEEP IT SIMPLE AND READABLE: one premise, one object, at most two actions per clip, a clear cause and effect. A viewer must understand what is happening within 3 seconds. The absurdity belongs in the premise, not in a complicated chain of events (viewers complained that confusing videos 'non si capiscono').
 - Prefer physical comedy, absurd situations, surprising escalation, relatable humor and TikTok formats (POV, "when you...", fake news report, cooking disaster, fake product ad, sports commentary, unexpected visitor, tiny/giant things, ...).
 - Be WILD and absurd like a real TikTok feed: surreal impossible physics, flying, giant or tiny things, riding improbable animals, meme-style 'brainrot' chaos, sudden absurd twists, fast escalation. Think viral and unhinged, never boring or realistic daily-life only. Every video must be completely different in world, props and format.
 - NEVER use gender pronouns (he/she/his/her) for the star: always write "the person" or "they". Keep the framing at head-and-shoulders or chest-up in BOTH clips: do not zoom out to a full-body shot, the face must keep filling a big part of the frame.
@@ -145,6 +145,74 @@ def describe_face(store, path):
     return text
 
 
+PHOTO_SYSTEM = """You invent ONE absurd, funny PHOTO for a TikTok-style swipe feed (the viewer swipes right if it makes them laugh).
+Rules:
+- Pure absurd / surreal / brainrot humor, instantly readable at a glance: an animal doing something human (a cow in an office meeting, a cow driving a bus), an object in an impossible place, a giant or tiny thing, an everyday scene with ONE ridiculous element. Examples of the level: "a cow wearing sunglasses and a tie sitting at a job interview", "a rhinoceros flying above a city like a superhero".
+- ONE clear subject, ONE joke, vertical 9:16 composition, photographic look, vivid colors, natural light, shallow depth of field.
+- No text or captions inside the image, no real celebrities or politicians, no nudity, no gore.
+- Every photo must be completely different in subject and setting from the recent ones.
+Reply with ONLY a JSON object: {"title": "short catchy title in Italian", "description": "one Italian sentence: what the photo shows", "why": "1-2 sentences IN ITALIAN, first person: why you think this will make them laugh", "tags": ["3 short english tags"], "prompt": "English image-generation prompt, 40-80 words: subject, action, setting, camera, light, 'photorealistic vertical photo'"}"""
+
+
+def make_photo_idea(store):
+    cfg = store.cfg
+    parts = []
+    if store.kv_get("profile"):
+        parts.append("What this viewer likes (taste notes):\n" + store.kv_get("profile"))
+    good = store.votes("liked", 8)
+    if good:
+        parts.append("Items they LIKED:\n" + _fmt(good))
+    bad = store.votes("disliked", 6)
+    if bad:
+        parts.append("Items they DISLIKED (avoid this kind):\n" + _fmt(bad))
+    if cfg.get("notes"):
+        parts.append("Extra instructions from the viewer:\n" + cfg["notes"])
+    parts.append("Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(20)))
+    parts.append("Invent a NEW absurd photo now. JSON only.")
+    last = None
+    for _ in range(3):
+        try:
+            raw = _chat(cfg, [{"role": "system", "content": PHOTO_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}])
+            d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+            prompt = str(d["prompt"]).strip()
+            if len(prompt) < 30:
+                raise ValueError("prompt troppo corto")
+            return {"title": str(d.get("title") or "Foto assurda")[:80], "description": str(d.get("description") or "")[:300],
+                    "why": str(d.get("why") or "")[:500], "tags": [str(x)[:30] for x in (d.get("tags") or [])][:5], "prompt": prompt}
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"Qwen non ha prodotto una foto valida: {last}")
+
+
+def make_trend_cards(store, n=6):
+    """Qwen elenca balli, musiche e trend verticali da TikTok. Tu rispondi con lo swipe (piace / non piace)."""
+    import trends
+    liked = [c["title"] for c in store.trendcards("liked", 20)]
+    bad = [c["title"] for c in store.trendcards("disliked", 20)]
+    msg = ("List " + str(n) + " DIFFERENT viral TikTok things for a funny vertical-video creator: dances (name the moves), "
+           "music styles / sound trends (genre, tempo, mood; no copyrighted lyrics), and video formats or challenges. "
+           "Mix the three kinds. Use what you know about TikTok trends (be honest: only things you actually know) and the sources below.\n"
+           + (trends.current(store) + "\n" if trends.current(store) else "") +
+           ("The user already LIKED: " + "; ".join(liked) + " (offer related but different ones)\n" if liked else "") +
+           ("The user DISLIKED: " + "; ".join(bad) + " (avoid this kind)\n" if bad else "") +
+           "Do NOT repeat any of these titles: " + "; ".join(store.known_trend_titles()) + "\n"
+           "Reply with ONLY a JSON array: [{\"kind\": \"dance\" | \"music\" | \"trend\", \"title\": \"short name\", "
+           "\"genre\": \"one of phonk, trap, house, pop, afrobeat, reggaeton, hiphop, lofi\", \"bpm\": tempo as integer, "
+           "\"description\": \"1-2 sentences IN ITALIAN: what it is (moves / sound style and tempo / visual idea)\"}]")
+    raw = _chat(store.cfg, [{"role": "user", "content": msg}], 0.9, 900)
+    arr = json.loads(re.search(r"\[.*\]", raw, re.S).group(0))
+    added = []
+    for c in arr[:n]:
+        kind = c.get("kind") if c.get("kind") in ("dance", "music", "trend") else "trend"
+        title, desc = str(c.get("title") or "").strip(), str(c.get("description") or "").strip()
+        if title and desc and store.add_trendcard(kind, title, desc, str(c.get("genre") or "").lower(), c.get("bpm") or 0):
+            added.append(f"{ {'dance': '💃', 'music': '🎵', 'trend': '🔥'}[kind] } {title}: {desc}")
+    if added:
+        store.log(f"Nuove schede trend: {len(added)}")
+        store.think("trend", f"Ho elencato {len(added)} trend, balli e musiche da farti votare", "\n\n".join(added))
+    return len(added)
+
+
 def make_idea(store, proposal=None, face_desc=""):
     """proposal = dict(text, reference) di una proposta dell'utente: ha la precedenza sull'invenzione libera."""
     import trends
@@ -171,6 +239,14 @@ def make_idea(store, proposal=None, face_desc=""):
         parts.append("Recent videos they DISLIKED (avoid this kind):\n" + _fmt(bad))
     if cfg.get("notes"):
         parts.append("Extra instructions from the user:\n" + cfg["notes"])
+    likedt, badt = store.trendcards("liked", 12), store.trendcards("disliked", 12)
+    if likedt:
+        parts.append("Trends / dances / music the user LIKES:\n" + "\n".join(f"- {c['title']}: {c['description']}" for c in likedt))
+        if not proposal and random.random() < 0.5:
+            c = random.choice(likedt)
+            parts.append(f"BUILD this video on this liked {c['kind']}: {c['title']} ({c['description']}).")
+    if badt:
+        parts.append("Trends the user DISLIKES (do not use):\n" + "\n".join(f"- {c['title']}" for c in badt))
     if not proposal:
         parts.append("SETTING for this video (use it, make it vivid): " + random.choice(SETTINGS) +
                      "\nOUTFIT for this video: " + random.choice(OUTFITS))

@@ -6,6 +6,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from PIL import Image, ImageOps
 
+import beat
 import stt
 import trends
 from store import DATA, FACES, LIKED, ROOT, Store
@@ -57,7 +58,7 @@ async def guard(request: Request, call_next):
 def video_json(v):
     return {"id": v["id"], "title": v["title"], "description": v["description"],
             "tags": json.loads(v["tags"] or "[]"), "status": v["status"], "created": v["created"],
-            "url": f"/api/video/{v['id']}",
+            "url": f"/api/video/{v['id']}", "hq": int(v.get("hq") or 0), "kind": v.get("kind") or "video",
             "reason_tags": json.loads(v.get("reason_tags") or "[]"), "reason_text": v.get("reason_text") or ""}
 
 
@@ -91,7 +92,7 @@ async def set_enabled(request: Request):
 
 
 EDITABLE = {"max_queue": int, "seconds": int, "width": int, "height": int, "notes": str, "model": str,
-            "min_free_gb": int, "trends_manual": str, "search_url": str}
+            "min_free_gb": int, "trends_manual": str, "search_url": str, "photo_share": float}
 
 
 @app.get("/api/config")
@@ -155,6 +156,53 @@ def feed(limit: int = 6):
     return [video_json(v) for v in store.list("pending", limit)]
 
 
+@app.get("/api/trendcards")
+def trendcards(limit: int = 3):
+    return store.trendcards("pending", limit)
+
+
+@app.get("/api/trendcards/{tid}/audio")
+def trendcard_audio(tid: int):
+    """Anteprima del RITMO (sintetizzata, non la canzone originale) del genere e tempo della scheda."""
+    c = store.get_trendcard(tid)
+    if not c:
+        raise HTTPException(404)
+    genre, bpm = beat.infer(c["title"], c["description"], c.get("genre"), c.get("bpm"), c["kind"])
+    path = os.path.join(THUMBS, f"beat_{genre}_{bpm}.wav")
+    os.makedirs(THUMBS, exist_ok=True)
+    if not os.path.exists(path):
+        beat.render(genre, bpm, path)
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "max-age=86400"})
+
+
+@app.post("/api/trendcards/{tid}/vote")
+async def vote_trendcard(tid: int, request: Request):
+    body = await request.json()
+    up = body.get("vote") == "up"
+    store.vote_trendcard(tid, "liked" if up else "disliked")
+    store.log(f"{'👍' if up else '👎'} trend #{tid}")
+    return {"ok": True, "pending": store.count_trendcards()}
+
+
+@app.post("/api/liked/delete")
+async def delete_liked(request: Request):
+    """Elimina dai preferiti i video scelti (file + miniatura). Il 'mi piace' resta come segnale per l'agente."""
+    body = await request.json()
+    n = 0
+    for vid in {int(x) for x in body.get("ids", [])}:
+        v = store.get(vid)
+        if not v or v["status"] != "liked":
+            continue
+        for path in (v.get("file"), os.path.join(THUMBS, f"{vid}.jpg")):
+            if path:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(path)
+        store.mark_deleted(vid)
+        n += 1
+    store.log(f"🗑 Eliminati {n} dai preferiti")
+    return {"deleted": n}
+
+
 @app.get("/api/liked")
 def liked():
     return [video_json(v) for v in store.list("liked", 500, "DESC")]
@@ -174,7 +222,7 @@ def video(vid: int):
     v = store.get(vid)
     if not v or not v["file"] or not os.path.exists(v["file"]):
         raise HTTPException(404)
-    return FileResponse(v["file"], media_type="video/mp4")
+    return FileResponse(v["file"], media_type="image/png" if v["file"].lower().endswith(".png") else "video/mp4")
 
 
 @app.get("/api/thumb/{vid}")
@@ -186,7 +234,8 @@ def thumb(vid: int):
     os.makedirs(THUMBS, exist_ok=True)
     out = os.path.join(THUMBS, f"{vid}.jpg")
     if not os.path.exists(out):
-        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "1", "-i", v["file"], "-frames:v", "1",
+        seek = [] if v["file"].lower().endswith(".png") else ["-ss", "1"]
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", *seek, "-i", v["file"], "-frames:v", "1",
                             "-vf", "scale=360:-2", "-q:v", "4", out], capture_output=True, timeout=60)
         if r.returncode != 0 or not os.path.exists(out):
             raise HTTPException(500, "miniatura non creata")
