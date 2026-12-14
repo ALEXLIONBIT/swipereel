@@ -226,9 +226,10 @@ class Worker(threading.Thread):
             if not bg or not os.path.exists(bg):
                 raise RuntimeError("sfondo non generato")
             out = os.path.join(CUTS, f"start_{int(time.time())}.png")
-            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out], check=True, capture_output=True, timeout=120)
+            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, ",".join(str(c) for c in idea.get("torso", (40, 40, 50)))],
+                           check=True, capture_output=True, timeout=120)
             s.think("scena", "Preparo il fotogramma di partenza", f"Ambiente: {scene}\nLa tua testa è ritagliata dal muro della foto "
-                    "e messa sopra l'ambiente, senza la maglietta: i vestiti li sceglie la gag.")
+                    "e messa sopra l'ambiente, con un busto sagomato del colore del vestito scelto: così il video parte con un corpo vero.")
             return out
         except Exception as e:
             s.log(f"Fotogramma di partenza non composto ({e}): uso la foto originale")
@@ -248,7 +249,24 @@ class Worker(threading.Thread):
                "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + CLOSE,
                *[a for c in [idea["clip2"]] + idea["extra"]
                  for a in ("--part", "Continue seamlessly from the previous shot. " + c + CLOSE)], "--out", out]
-        return self.run_long(cmd, out)
+        res = self.run_long(cmd, out)
+        if res and start != face:
+            self.trim_intro(res)
+        return res
+
+    def trim_intro(self, path, secs=0.25):
+        """Toglie il primo quarto di secondo: il busto di partenza e' una sagoma piatta che LTX trasforma in vestito
+        nei primi fotogrammi, e in loop si vedrebbe a ogni giro."""
+        tmp = path + ".trim.mp4"
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(secs), "-i", path, "-c:v", "libx264", "-crf", "17",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 20000:
+            os.replace(tmp, path)
+        else:
+            self.store.log("Taglio dell'intro non riuscito: " + r.stderr.strip()[-100:])
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
     # -- montaggio di un video esistente --------------------------------------------------------
     def probe(self, path):

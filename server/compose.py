@@ -41,7 +41,7 @@ def cutout(src, out):
     print(f"cutout {out} frac={m8.mean():.2f} bbox=({xs.min()},{ys.min()},{xs.max()},{ys.max()}) size={w}x{h}")
 
 
-def paste(cut_png, bg_path, out, W=576, H=1024):
+def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), W=576, H=1024):
     """Incolla testa e collo (senza vestiti) sull'ambiente: il vestito lo decide la gag, non la foto."""
     a = cv2.imread(cut_png, cv2.IMREAD_UNCHANGED)
     h, w = a.shape[:2]
@@ -57,7 +57,7 @@ def paste(cut_png, bg_path, out, W=576, H=1024):
     y0 = int(rows.min())
     widths = solid.sum(axis=1)
     hw = int(widths[y0:y0 + int(0.45 * (h - y0))].max())                  # larghezza massima dei capelli
-    cut_y, fade = y0 + 1.08 * hw, 0.08 * hw
+    cut_y, fade = y0 + 1.01 * hw, 0.07 * hw        # fino al collo, senza il colletto della maglietta originale
     ys = np.arange(h, dtype=np.float32)[:, None]
     al = al * np.clip((cut_y + fade - ys) / fade, 0, 1)
     xs = np.where(solid.max(axis=0) > 0)[0]
@@ -75,6 +75,26 @@ def paste(cut_png, bg_path, out, W=576, H=1024):
     x = int(W / 2 - cx * s)
     y = int(0.20 * H)
     hh, hwid = head.shape[:2]
+    # busto sagomato: spalle e petto del colore del vestito, cosi' il primo fotogramma ha un corpo e LTX non lo "inventa"
+    nb = y + (cut_y - top) * s                      # dove finisce il collo incollato
+    half_neck, sh_y = 0.17 * W, nb + 0.15 * H
+    top_y = nb - 0.015 * H                          # il busto parte sotto il collo, dietro la dissolvenza
+    pts = []
+    for u in np.linspace(0, 1, 40):                 # collo -> spalla: prima ripida, poi in discesa lenta
+        k = 1 - (1 - u) ** 2.2
+        pts.append((W / 2 - (half_neck + k * (0.62 * W - half_neck)), top_y + (u ** 1.5) * (sh_y - top_y)))
+    left = pts + [(-0.1 * W, H + 5)]
+    right = [(W - px, py) for px, py in reversed(pts)]
+    poly = np.array(left[::-1][::-1] + [(W + 0.1 * W, H + 5)] + right, dtype=np.float32)
+    mask = np.zeros((H, W), np.float32)
+    cv2.fillPoly(mask, [poly.astype(np.int32)], 1.0)
+    mask = cv2.GaussianBlur(mask, (0, 0), 2.5)
+    col = np.array(torso_rgb[::-1], np.float32)     # RGB -> BGR
+    yy = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+    shade = 1.0 - 0.28 * np.clip((yy - nb / H) / 0.35, 0, 1)         # piu' scuro verso il basso
+    tex = cv2.GaussianBlur(np.random.RandomState(1).normal(0, 4, (H, W)).astype(np.float32), (0, 0), 1.2)[:, :, None]
+    torso = np.clip(col[None, None, :] * shade + tex, 0, 255)
+    canvas = canvas * (1 - mask[:, :, None]) + torso * mask[:, :, None]
     X0, Y0, X1, Y1 = max(0, x), max(0, y), min(W, x + hwid), min(H, y + hh)
     sub = head[Y0 - y:Y1 - y, X0 - x:X1 - x].astype(np.float32)
     sa = hal[Y0 - y:Y1 - y, X0 - x:X1 - x][:, :, None]
@@ -87,4 +107,5 @@ if __name__ == "__main__":
     if sys.argv[1] == "cutout":
         cutout(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "paste":
-        paste(sys.argv[2], sys.argv[3], sys.argv[4])
+        rgb = tuple(int(c) for c in sys.argv[5].split(",")) if len(sys.argv) > 5 else (40, 40, 50)
+        paste(sys.argv[2], sys.argv[3], sys.argv[4], rgb)

@@ -35,6 +35,17 @@ OUTFITS = ["a green hoodie", "a football jersey", "a chef apron over a black shi
            "a striped sailor shirt"]
 
 
+# colore (RGB) del busto nel fotogramma di partenza, in base al vestito scelto
+OUTFIT_RGB = {"a green hoodie": (46, 125, 70), "a football jersey": (200, 40, 40), "a chef apron over a black shirt": (235, 235, 235),
+              "a denim jacket": (60, 90, 140), "a bright yellow raincoat": (245, 200, 30), "a suit and tie": (30, 32, 45),
+              "a pajama set with cartoon prints": (120, 170, 230), "a pink fluffy bathrobe": (240, 170, 200),
+              "a school uniform blazer": (30, 50, 100), "a hawaiian shirt": (230, 110, 60),
+              "a superhero cape over a t-shirt": (200, 30, 50), "a puffer jacket and a beanie": (70, 110, 170),
+              "a lab coat and safety goggles": (240, 240, 240), "a leather jacket": (30, 28, 28), "a dinosaur onesie": (80, 170, 80),
+              "a tracksuit": (40, 70, 160), "a pirate costume": (140, 40, 40), "a plain black t-shirt": (25, 25, 25),
+              "an astronaut suit without the helmet": (235, 235, 240), "a striped sailor shirt": (235, 235, 245)}
+
+
 def _chat(cfg, messages, temperature=1.0, num_predict=900):
     body = {"model": cfg["model"], "messages": messages, "stream": False, "think": False,
             "keep_alive": 0,   # scarica Qwen dalla VRAM appena finito: serve tutta a LTX
@@ -248,15 +259,21 @@ def make_idea(store, proposal=None, face_desc=""):
             parts.append(f"BUILD this video on this liked {c['kind']}: {c['title']} ({c['description']}).")
     if badt:
         parts.append("Trends the user DISLIKES (do not use):\n" + "\n".join(f"- {c['title']}" for c in badt))
+    outfit = random.choice(OUTFITS)
     if not proposal:
         parts.append("SETTING for this video (use it, make it vivid): " + random.choice(SETTINGS) +
-                     "\nOUTFIT for this video: " + random.choice(OUTFITS))
+                     "\nOUTFIT for this video: " + outfit)
     parts.append("Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(20)))
     parts.append("Turn the user's request into the JSON now." if proposal else "Invent a NEW video idea now. JSON only.")
-    last = None
+    # durata chiesta nella proposta (es. "15 o 20 secondi"): se Qwen la ignora, lo facciamo riprovare
+    want = 0
+    if proposal:
+        nums = [int(n) for n in re.findall(r"\b(15|20)\s*(?:secondi|seconds|sec|s)\b", proposal["text"], re.I)]
+        want = max(nums) if nums else 0
+    last, hint = None, ""
     for _ in range(3):
         try:
-            raw = _chat(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}])
+            raw = _chat(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(parts) + hint}])
             d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
             clip1, clip2 = str(d["clip1"]).strip(), str(d["clip2"]).strip()
             if len(clip1) < 40 or len(clip2) < 40:
@@ -272,12 +289,17 @@ def make_idea(store, proposal=None, face_desc=""):
                 if k <= secs // 5 and len(c) >= 40 and not c.startswith("(only"):
                     extra.append(c)
             secs = 10 + 5 * len(extra)          # niente durate senza le relative clip
+            if want and secs < want:
+                hint = (f"\n\nIMPORTANT: the user asked for a {want}-second video. Your answer must have \"seconds\": {want} "
+                        f"and the fields clip1 ... clip{want // 5}, each a full 60-110 word scene prompt that continues the previous one.")
+                raise ValueError(f"durata richiesta {want} s non rispettata ({secs} s)")
             return {"title": str(d.get("title") or "Senza titolo")[:80],
                     "description": str(d.get("description") or "")[:300],
                     "why": str(d.get("why") or "")[:600],
                     "scene": str(d.get("scene") or "")[:300],
                     "tags": [str(t)[:30] for t in (d.get("tags") or [])][:6],
-                    "clip1": clip1, "clip2": clip2, "extra": extra, "seconds": secs}
+                    "clip1": clip1, "clip2": clip2, "extra": extra, "seconds": secs,
+                    "torso": OUTFIT_RGB[outfit] if not proposal else random.choice(list(OUTFIT_RGB.values()))}
         except Exception as e:          # JSON rotto o Ollama in errore: riprova
             last = e
     raise RuntimeError(f"Qwen non ha prodotto un'idea valida: {last}")
