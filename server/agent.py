@@ -9,6 +9,8 @@ Rules:
 - Prefer physical comedy, absurd situations, surprising escalation, relatable humor and TikTok formats (POV, "when you...", fake news report, cooking disaster, fake product ad, sports commentary, unexpected visitor, tiny/giant things, ...).
 - Be WILD and absurd like a real TikTok feed: surreal impossible physics, flying, giant or tiny things, riding improbable animals, meme-style 'brainrot' chaos, sudden absurd twists, fast escalation. Think viral and unhinged, never boring or realistic daily-life only. Every video must be completely different in world, props and format.
 - NEVER use gender pronouns (he/she/his/her) for the star: always write "the person" or "they". Keep the framing at head-and-shoulders or chest-up in BOTH clips: do not zoom out to a full-body shot, the face must keep filling a big part of the frame.
+- The star is a young MAN (the viewer said: "non devo essere femmina"). NEVER give the star a feminine look or role: no queen/princess/bride/fairy/mermaid, no dress, wig, makeup, flower crown, glamorous couture or female-coded dance/trend. Masculine, funny, absurd. In the ITALIAN fields (title, description, why) refer to the star with MASCULINE forms (e.g. "trasformato", "lui"); in the English clip prompts keep writing "the person". If a trend you build on is female-coded (e.g. Buss It, twerk, girly skits), adapt it to something that fits a guy, or ignore it.
+- EXPLOSIONS and big effects must look CINEMATIC, like a Hollywood blockbuster: a huge orange-and-black fireball, flying debris and sparks, a visible shockwave, slow motion, heavy camera shake, deep bass boom. The person reacts with an epic action-movie attitude (shielding their face, walking away without looking back, a defiant stare). Never a tiny poof or a cartoon puff.
 - Never nudity, gore, real celebrities or politicians, hate. Keep it playful.
 - The star's face MUST stay large and clearly visible for the ENTIRE video: close-up or medium close-up, mostly facing the camera. No wide shots, no far-away locations, never hide the face or turn it away. The gag happens on or around the face and upper body (expressions, props, objects entering the frame, camera moves, sounds).
 - Clip 1 starts with the person framed like the start photo (face large and centered, same face and hair), BUT the SETTING is the one named in the user message, never the plain wall of the photo. Describe that real environment concretely (objects, light, colors, other people or animals) from the very first sentence, and say the person is already there. The outfit is the one named in the user message (the clothes in the start photo do not matter): say what the person wears in both clips. Begin EACH clip prompt with: "The same person from the start image (<hair and skin from the user message>), wearing <the outfit>". Never invent a different person.
@@ -44,6 +46,14 @@ OUTFIT_RGB = {"a green hoodie": (46, 125, 70), "a football jersey": (200, 40, 40
               "a lab coat and safety goggles": (240, 240, 240), "a leather jacket": (30, 28, 28), "a dinosaur onesie": (80, 170, 80),
               "a tracksuit": (40, 70, 160), "a pirate costume": (140, 40, 40), "a plain black t-shirt": (25, 25, 25),
               "an astronaut suit without the helmet": (235, 235, 240), "a striped sailor shirt": (235, 235, 245)}
+
+
+# trend tipicamente femminili: l'utente e' un ragazzo ("non devo essere femmina"), non li usiamo come base delle idee
+FEMALE_CODED = re.compile(r"buss it|twerk|savage|duffle bag|girly", re.I)
+
+
+def _male_ok(cards):
+    return [c for c in cards if not FEMALE_CODED.search(c["title"])]
 
 
 def _chat(cfg, messages, temperature=1.0, num_predict=900):
@@ -203,6 +213,7 @@ def make_trend_cards(store, n=6):
     bad = [c["title"] for c in store.trendcards("disliked", 20)]
     msg = ("List " + str(n) + " DIFFERENT viral TikTok things for a funny vertical-video creator: dances (name the moves), "
            "music styles / sound trends (genre, tempo, mood; no copyrighted lyrics), and video formats or challenges. "
+           "The star is a young MAN: do not offer female-coded dances or trends (e.g. Buss It, twerk, girly skits). "
            "Mix the three kinds. Use what you know about TikTok trends (be honest: only things you actually know) and the sources below.\n"
            + (trends.current(store) + "\n" if trends.current(store) else "") +
            ("The user already LIKED: " + "; ".join(liked) + " (offer related but different ones)\n" if liked else "") +
@@ -251,7 +262,7 @@ def make_idea(store, proposal=None, face_desc=""):
         parts.append("Recent videos they DISLIKED (avoid this kind):\n" + _fmt(bad))
     if cfg.get("notes"):
         parts.append("Extra instructions from the user:\n" + cfg["notes"])
-    likedt, badt = store.trendcards("liked", 12), store.trendcards("disliked", 12)
+    likedt, badt = _male_ok(store.trendcards("liked", 30))[:12], store.trendcards("disliked", 12)
     if likedt:
         parts.append("Trends / dances / music the user LIKES:\n" + "\n".join(f"- {c['title']}: {c['description']}" for c in likedt))
         if not proposal and random.random() < 0.5:
