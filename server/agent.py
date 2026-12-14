@@ -1,20 +1,37 @@
 """L'agente creativo: Qwen (via Ollama) inventa le idee e impara dai pollici su/giù e dai motivi."""
-import json, re, urllib.request
+import json, random, re, urllib.request
 
 SYSTEM = """You are the creative director of a funny TikTok channel. The star is ONE real person, who appears in the start image (a face photo). You invent short, absurd, visual, instantly-funny 10-second vertical videos starring that person. An AI video model turns your text into two consecutive 5-second clips.
 
 Rules:
 - One clear gag per video, with a strong visual hook in the first second.
 - Prefer physical comedy, absurd situations, surprising escalation, relatable humor and TikTok formats (POV, "when you...", fake news report, cooking disaster, fake product ad, sports commentary, unexpected visitor, tiny/giant things, ...).
+- Be WILD and absurd like a real TikTok feed: surreal impossible physics, flying, giant or tiny things, riding improbable animals, meme-style 'brainrot' chaos, sudden absurd twists, fast escalation. Think viral and unhinged, never boring or realistic daily-life only. Every video must be completely different in world, props and format.
+- NEVER use gender pronouns (he/she/his/her) for the star: always write "the person" or "they". Keep the framing at head-and-shoulders or chest-up in BOTH clips: do not zoom out to a full-body shot, the face must keep filling a big part of the frame.
 - Never nudity, gore, real celebrities or politicians, hate. Keep it playful.
 - The star's face MUST stay large and clearly visible for the ENTIRE video: close-up or medium close-up, mostly facing the camera. No wide shots, no far-away locations, never hide the face or turn it away. The gag happens on or around the face and upper body (expressions, props, objects entering the frame, camera moves, sounds).
-- Clip 1 must begin exactly like the start photo (same framing, background and clothes) and evolve from there. Begin EACH clip prompt with: "The same person from the start image (<short appearance given by the user message>)". Never invent a different person.
+- Clip 1 starts with the person framed like the start photo (face large and centered, same face and hair), BUT the SETTING is the one named in the user message, never the plain wall of the photo. Describe that real environment concretely (objects, light, colors, other people or animals) from the very first sentence, and say the person is already there. The outfit is the one named in the user message (the clothes in the start photo do not matter): say what the person wears in both clips. Begin EACH clip prompt with: "The same person from the start image (<hair and skin from the user message>), wearing <the outfit>". Never invent a different person.
 - Clip 1 sets up the gag. Clip 2 continues DIRECTLY from the last frame of clip 1 and delivers the punchline.
 - DANCE / TREND videos: describe the choreography concretely (full-body vertical framing, specific moves, rhythm, repeated beat) and put the music in "Sound:" as a STYLE with tempo (e.g. "upbeat afrobeat, 110 bpm, bass-heavy beat"). Never name a copyrighted song, artist or lyrics: the video model creates its own music.
 - Each clip prompt: English, 60-110 words: scene, action, camera (vertical handheld smartphone footage), lighting, then end with "Sound: ..." (ambient sounds, sound effects, and at most one short spoken line in quotes).
 
 Reply with ONLY a JSON object, no other text:
-{"title": "short catchy title in Italian", "description": "one Italian sentence describing the gag", "why": "2-3 sentences IN ITALIAN, first person: what you took into account (the user's taste, their reasons, trends, their proposal) and why you think this will make them laugh", "tags": ["3-5 short english tags like slapstick, pov, food, animals, news-report"], "clip1": "...", "clip2": "..."}"""
+{"title": "short catchy title in Italian", "description": "one Italian sentence describing the gag", "why": "2-3 sentences IN ITALIAN, first person: what you took into account (the user's taste, their reasons, trends, their proposal) and why you think this will make them laugh", "scene": "English, 12-30 words: the EMPTY location of clip 1 as a photo backdrop (place, objects, light, colors). No people, no animals, no mention of the star", "tags": ["3-5 short english tags like slapstick, pov, food, animals, news-report"], "clip1": "...", "clip2": "..."}"""
+
+
+SETTINGS = ["a busy Italian kitchen at lunchtime", "a school corridor between classes", "a city street with traffic and passers-by",
+            "a supermarket aisle", "a bedroom with messy clothes and posters", "a park on a sunny day", "a crowded bus or train",
+            "a gym with weights and mirrors", "a bathroom with tiles and a mirror", "a living room with sofa and TV",
+            "a pizzeria with a pizza oven", "a beach with umbrellas", "a classroom with a blackboard", "a car, in the driver's seat",
+            "a skatepark", "a rooftop at sunset", "a barber shop", "a school canteen", "a garden with plants and a hose",
+            "a football pitch", "a bakery counter", "an elevator", "a night street lit by neon signs"]
+
+
+OUTFITS = ["a green hoodie", "a football jersey", "a chef apron over a black shirt", "a denim jacket", "a bright yellow raincoat",
+           "a suit and tie", "a pajama set with cartoon prints", "a pink fluffy bathrobe", "a school uniform blazer", "a hawaiian shirt",
+           "a superhero cape over a t-shirt", "a puffer jacket and a beanie", "a lab coat and safety goggles", "a leather jacket",
+           "a dinosaur onesie", "a tracksuit", "a pirate costume", "a plain black t-shirt", "an astronaut suit without the helmet",
+           "a striped sailor shirt"]
 
 
 def _chat(cfg, messages, temperature=1.0, num_predict=900):
@@ -105,7 +122,7 @@ def make_edit_plan(store, proposal, duration):
 def describe_face(store, path):
     """Una sola volta per foto: un modello di visione descrive capelli, vestiti e sfondo. Serve a LTX per tenere l'identita'."""
     import base64, os
-    key = "facedesc:" + os.path.basename(path)
+    key = "facedesc3:" + os.path.basename(path)
     cached = store.kv_get(key)
     if cached:
         return cached
@@ -115,7 +132,7 @@ def describe_face(store, path):
             "messages": [{"role": "user", "images": [img], "content":
                           "Describe this photo as a visual note for a video-generation prompt. English, max 60 words, "
                           "neutral wording ('the person'). Include: hairstyle and hair color, skin tone, eye color if visible, "
-                          "facial hair or glasses, clothing with colors and logos, background color, camera framing. "
+                          "facial hair or glasses. Do NOT mention clothing, logos, background or wall. "
                           "No name, no exact age, no personality guesses. Output only the description."}],
             "options": {"temperature": 0.2, "num_predict": 160}}
     req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -135,7 +152,7 @@ def make_idea(store, proposal=None, face_desc=""):
     parts = []
     if face_desc:
         parts.append("THE STAR, as seen in the start photo: " + face_desc +
-                     "\nThe video starts exactly as that photo. Keep the face large and visible the whole time.")
+                     "\nThe person looks like that, but the background of the photo is irrelevant: use the setting below. Keep the face large and visible the whole time.")
     if proposal:
         req = "THE USER PERSONALLY REQUESTED THIS VIDEO. Make exactly this (adapt it to 10 seconds, keep the user's intent):\n" + proposal["text"]
         if proposal.get("reference"):
@@ -154,6 +171,9 @@ def make_idea(store, proposal=None, face_desc=""):
         parts.append("Recent videos they DISLIKED (avoid this kind):\n" + _fmt(bad))
     if cfg.get("notes"):
         parts.append("Extra instructions from the user:\n" + cfg["notes"])
+    if not proposal:
+        parts.append("SETTING for this video (use it, make it vivid): " + random.choice(SETTINGS) +
+                     "\nOUTFIT for this video: " + random.choice(OUTFITS))
     parts.append("Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(20)))
     parts.append("Turn the user's request into the JSON now." if proposal else "Invent a NEW video idea now. JSON only.")
     last = None
@@ -167,6 +187,7 @@ def make_idea(store, proposal=None, face_desc=""):
             return {"title": str(d.get("title") or "Senza titolo")[:80],
                     "description": str(d.get("description") or "")[:300],
                     "why": str(d.get("why") or "")[:600],
+                    "scene": str(d.get("scene") or "")[:300],
                     "tags": [str(t)[:30] for t in (d.get("tags") or [])][:6],
                     "clip1": clip1, "clip2": clip2}
         except Exception as e:          # JSON rotto o Ollama in errore: riprova

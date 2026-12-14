@@ -17,6 +17,7 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 - **Scroll infinito**: scorri verso l'alto per passare oltre senza giudicare; i video non giudicati ritornano in un giro continuo, come su TikTok.
 - **🧠 Thinking**: cosa pensa e cosa fa l'agente in diretta (fase attuale, idea con il suo «perché» in prima persona, scene scritte per LTX, profilo dei tuoi gusti, errori). Tocca una scheda per leggerla tutta.
 - **🚩 Report**: tocca la bandierina in alto, scrivi o racconta cosa non va. Il video che stai guardando viene tolto dal feed e cancellato, e la segnalazione compare nel pannello PC ("Segnalazioni dal telefono").
+- **Ambienti e vestiti sempre diversi**: la tua testa viene ritagliata dal muro della foto e messa sopra l'ambiente della gag (generato con Z-Image); i vestiti li sceglie la gag, non la foto. Serve una foto con sfondo uniforme; se il ritaglio non è affidabile si usa la foto originale.
 - **Il tuo volto**: la foto viene descritta da un modello di visione (capelli, vestiti, sfondo) e l'agente scrive scene in primo piano, con il viso sempre visibile.
 - **Proposte** 💡: scrivi o racconta un video che vuoi. Passa davanti alle idee dell'agente.
 - **Montaggio**: allega un video (o scegline uno tra i preferiti) e scrivi cosa cambiare. Taglio, velocità, titolo, dissolvenze e voce narrante con ffmpeg; cambio di stile o contenuto con LTX video-to-video.

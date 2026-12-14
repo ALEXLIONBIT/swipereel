@@ -9,6 +9,10 @@ LTX_TOOLS = os.path.expanduser(os.environ.get("LTX_TOOLS", "~/ltx-tools"))
 LONG = os.path.join(LTX_TOOLS, "long_video.py")             # gestisce da solo coda GPU, VRAM, ComfyUI
 PY = os.path.expanduser(os.environ.get("COMFY_PY", "~/comfyui-venv/bin/python"))
 EDGE = os.path.join(LTX_TOOLS, "venv_tts/bin/edge-tts")     # voce narrante (facoltativa)
+MAKE_IMAGE = os.path.join(LTX_TOOLS, "make_image.sh")        # Z-Image Turbo (sfondi)
+COMPOSE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compose.py")
+CUTS = os.path.join(os.path.dirname(FACES), "cutouts")
+CLOSE = " Framing: close-up, the person's face and shoulders fill the frame and stay in sharp focus for the whole clip; the same face throughout, no zoom out."
 FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 
 
@@ -121,16 +125,54 @@ class Worker(threading.Thread):
         except Exception:
             pass
 
+    def start_frame(self, idea, face):
+        """Fotogramma di partenza: la TUA testa (ritagliata dal muro della foto) sopra l'ambiente della gag, senza
+        vestiti ne' sfondo originali. Cosi' LTX parte gia' nella scena giusta e la faccia resta la tua.
+        Se qualcosa non va, ripiega sulla foto originale."""
+        s, cfg = self.store, self.store.cfg
+        scene = (idea.get("scene") or "").strip()
+        if not scene:
+            return face
+        try:
+            os.makedirs(CUTS, exist_ok=True)
+            cut = os.path.join(CUTS, os.path.splitext(os.path.basename(face))[0] + ".png")
+            if not os.path.exists(cut):
+                r = subprocess.run([PY, "-I", COMPOSE, "cutout", face, cut], capture_output=True, text=True, timeout=120)
+                frac = float(r.stdout.split("frac=")[1].split()[0]) if "frac=" in r.stdout else 0
+                if r.returncode != 0 or not 0.15 < frac < 0.85:     # sfondo non uniforme: ritaglio inaffidabile
+                    if os.path.exists(cut):
+                        os.remove(cut)
+                    raise RuntimeError(f"ritaglio non affidabile ({r.stderr.strip()[-80:] or frac})")
+            self.set("idea", "Genero lo sfondo della scena...")
+            prefix = f"images/swipereel_{int(time.time())}"
+            r = subprocess.run([MAKE_IMAGE, "--prompt", scene + ", empty room with nobody in it, no people, no hands, no phone, vertical photo, natural light, "
+                                "shallow depth of field, detailed", "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
+                               capture_output=True, text=True, timeout=1200)
+            bg = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
+            if not bg or not os.path.exists(bg):
+                raise RuntimeError("sfondo non generato")
+            out = os.path.join(CUTS, f"start_{int(time.time())}.png")
+            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out], check=True, capture_output=True, timeout=120)
+            s.think("scena", "Preparo il fotogramma di partenza", f"Ambiente: {scene}\nLa tua testa è ritagliata dal muro della foto "
+                    "e messa sopra l'ambiente, senza la maglietta: i vestiti li sceglie la gag.")
+            return out
+        except Exception as e:
+            s.log(f"Fotogramma di partenza non composto ({e}): uso la foto originale")
+            return face
+
     def render(self, idea, face):
         cfg = self.store.cfg
+        start = self.start_frame(idea, face)
+        if not self.store.cfg["enabled"]:
+            return None
         self.store.think("render", "Passo a LTX: genero il video",
-                         f"Foto usata: {os.path.basename(face)}\nDurata: {cfg['seconds']} s, {cfg['width']}x{cfg['height']}. "
+                         f"Foto usata: {os.path.basename(face)}{' (composta con la scena)' if start != face else ''}\nDurata: {cfg['seconds']} s, {cfg['width']}x{cfg['height']}. "
                          "Scarico Qwen dalla GPU e accendo ComfyUI.")
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
-        cmd = [PY, "-I", LONG, "--image", face, "--seconds", str(cfg["seconds"]),
+        cmd = [PY, "-I", LONG, "--image", start, "--seconds", str(cfg["seconds"]),
                "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
-               "--prompt", "Use the provided start image as the first frame. " + idea["clip1"],
-               "--part", "Continue seamlessly from the previous shot. " + idea["clip2"], "--out", out]
+               "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + CLOSE,
+               "--part", "Continue seamlessly from the previous shot. " + idea["clip2"] + CLOSE, "--out", out]
         return self.run_long(cmd, out)
 
     # -- montaggio di un video esistente --------------------------------------------------------
