@@ -226,10 +226,12 @@ public class MainActivity extends Activity {
             });
         });
         bar.addView(agentSw);
-        TextView bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️");
+        TextView bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️");
+        bRep.setOnClickListener(v -> showReport());
         bProp.setOnClickListener(v -> showProposal(0, ""));
         bLiked.setOnClickListener(v -> showLiked());
         bSet.setOnClickListener(v -> showSettings());
+        bar.addView(bRep);
         bar.addView(bProp);
         bar.addView(bLiked);
         bar.addView(bSet);
@@ -268,6 +270,10 @@ public class MainActivity extends Activity {
         emptyTv.setPadding(dp(32), 0, dp(32), 0);
         cardHolder.addView(emptyTv, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
+        TextView hint = text("⬆ scorri per il prossimo  ·  ⬅ no  ·  sì ➡", 12, MUT, false);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, 0, 0, dp(6));
+        col.addView(hint, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout btns = hbox();
         btns.setGravity(Gravity.CENTER);
         btns.setPadding(0, 0, 0, dp(10));
@@ -414,13 +420,16 @@ public class MainActivity extends Activity {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
                 VelocityTracker vt = (VelocityTracker) st[3];
-                float vx = 0;
-                if (vt != null) { vt.computeCurrentVelocity(1000); vx = vt.getXVelocity(); vt.recycle(); }
+                float vx = 0, vy = 0;
+                if (vt != null) { vt.computeCurrentVelocity(1000); vx = vt.getXVelocity(); vy = vt.getYVelocity(); vt.recycle(); }
                 st[3] = null;
                 float dx = e.getRawX() - (float) st[0];
                 boolean moved = (boolean) st[4];
                 if (act == MotionEvent.ACTION_CANCEL) { springBack(); return true; }
                 if (!moved && System.currentTimeMillis() - (long) st[2] < 300) { togglePause(); return true; }
+                float dy = e.getRawY() - (float) st[1];
+                float hh = Math.max(1, cardHolder.getHeight());
+                if (Math.abs(dy) > Math.abs(dx) && (dy < -hh * 0.18f || vy < -1200)) { skip(); return true; }   // scroll
                 if (dx > w * 0.28f || vx > 1500) fling(true);
                 else if (dx < -w * 0.28f || vx < -1500) fling(false);
                 else springBack();
@@ -434,6 +443,74 @@ public class MainActivity extends Activity {
         card.animate().translationX(0).translationY(0).rotation(0).setDuration(160).start();
         stampUp.animate().alpha(0).setDuration(120).start();
         stampNo.animate().alpha(0).setDuration(120).start();
+    }
+
+    /** Scroll come TikTok: passa al prossimo senza giudicare. Il video resta in coda e ritorna: giro infinito. */
+    void skip() {
+        if (busy || current == null || queue.isEmpty()) return;
+        busy = true;
+        float h = cardHolder.getHeight();
+        stampUp.setAlpha(0f);
+        stampNo.setAlpha(0f);
+        card.animate().translationY(-h * 1.1f).translationX(0).rotation(0).alpha(0.3f).setDuration(200).withEndAction(() -> {
+            if (queue.size() > 1) queue.add(queue.remove(0));
+            current = null;
+            video.stopPlayback();
+            resetCard();
+            showTop();
+            ensureDownloads();
+            busy = false;
+        }).start();
+    }
+
+    // ------------------------------------------------------------------ segnalazioni
+    void showReport() {
+        dismissReason(true);
+        final Item watching = current;
+        LinearLayout l = vbox();
+        l.setPadding(dp(20), dp(8), dp(20), dp(8));
+        l.addView(text(watching != null
+                ? "Scrivi o racconta cosa non va. Il video che stai guardando («" + watching.title + "») verrà tolto."
+                : "Scrivi o racconta cosa non va nell'app.", 13, MUT, false));
+        EditText in = field("Cosa non va?");
+        in.setMinLines(3);
+        in.setGravity(Gravity.TOP);
+        in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        l.addView(in);
+        TextView mic = button("🎤 Parla", LINE);
+        mic.setOnClickListener(v -> toggleMic(mic));
+        l.addView(mic);
+        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("🚩 Segnala").setView(l)
+                .setPositiveButton("Invia", null).setNegativeButton("Annulla", (d, w) -> cancelRec()).create();
+        dlg.show();
+        Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setOnClickListener(v -> {
+            String text = in.getText().toString().trim();
+            File audio = takeRec();
+            if (text.isEmpty() && audio == null && watching == null) { toast("Scrivi o racconta cosa non va"); return; }
+            ok.setEnabled(false);
+            ok.setText("Invio...");
+            Map<String, String> f = new HashMap<>();
+            f.put("text", text);
+            f.put("video_id", String.valueOf(watching != null ? watching.id : 0));
+            f.put("info", "app 1.1; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+                    + "; stato: " + statusTv.getText());
+            Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
+                if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
+                if (audio != null) audio.delete();
+                toast("Segnalazione inviata ✓" + (watching != null ? " — video tolto" : ""));
+                dlg.dismiss();
+                if (watching != null) removeFromFeed(watching);
+            });
+        });
+    }
+
+    void removeFromFeed(Item t) {
+        queue.remove(t);
+        if (t.file != null) t.file.delete();
+        if (current == t) { current = null; video.stopPlayback(); resetCard(); }
+        showTop();
+        ensureDownloads();
     }
 
     void resetCard() {

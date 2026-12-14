@@ -81,8 +81,14 @@ class Worker(threading.Thread):
                 return self.edit_proposal(prop)
             s.finish_proposal(prop["id"], status="failed")
             raise RuntimeError("Il video da modificare non esiste piu'")
+        face = random.choice(self.faces())      # la stessa foto per l'idea e per il video
         try:
-            idea = agent.make_idea(s, prop)
+            desc = agent.describe_face(s, face)
+        except Exception as e:
+            desc = ""
+            s.log(f"Descrizione della foto non riuscita: {e}")
+        try:
+            idea = agent.make_idea(s, prop, desc)
         except Exception:
             if prop:
                 s.finish_proposal(prop["id"], status="failed")
@@ -92,7 +98,7 @@ class Worker(threading.Thread):
             return
 
         # 2) video
-        out = self.render(idea)
+        out = self.render(idea, face)
         if out is None:         # spento a meta' lavoro
             return
         vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["clip1"], idea["clip2"], out)
@@ -109,9 +115,8 @@ class Worker(threading.Thread):
         except Exception:
             pass
 
-    def render(self, idea):
+    def render(self, idea, face):
         cfg = self.store.cfg
-        face = random.choice(self.faces())
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
         cmd = [PY, "-I", LONG, "--image", face, "--seconds", str(cfg["seconds"]),
                "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",

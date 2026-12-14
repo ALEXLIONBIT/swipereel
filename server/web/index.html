@@ -64,6 +64,7 @@ pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var
 
 <section class="card"><h2>🧠 Cosa ha imparato l'agente</h2><pre id="profile" style="color:var(--tx)">Servono almeno 6 voti.</pre></section>
 <section class="card wide"><h2>Ultimi voti e motivi</h2><div id="hist"></div></section>
+<section class="card wide"><h2>🚩 Segnalazioni dal telefono</h2><div id="reps"><span class="mut">Nessuna segnalazione.</span></div></section>
 <section class="card wide"><h2>Registro</h2><pre id="log"></pre></section>
 </main>
 <script>
@@ -96,6 +97,8 @@ async function delProp(id){await fetch('/api/proposals/'+id,{method:'DELETE'});p
 $('propVid').onchange=e=>{$('propVidName').textContent=e.target.files[0]?'Allegato: '+e.target.files[0].name:''};
 $('propGo').onclick=async()=>{const t=$('prop').value.trim(),v=$('propVid').files[0];if(!t&&!v)return;const fd=new FormData();fd.append('text',t);if(v)fd.append('video',v);$('propGo').disabled=true;const r=await fetch('/api/proposals',{method:'POST',body:fd});$('propGo').disabled=false;if(!r.ok)alert('Proposta non inviata');$('prop').value='';$('propVid').value='';$('propVidName').textContent='';props()};
 async function hist(){const h=await api('/history');$('hist').innerHTML=h.map(v=>`<div class="item"><b class="${v.status==='liked'?'up':'down'}">${v.status==='liked'?'👍':'👎'}</b> ${v.title} <span class="mut">— ${v.description}</span><br>${v.reason_tags.map(t=>`<span class="pill">${t}</span>`).join('')}${v.reason_text?`<span class="mut"> “${v.reason_text.replace(/</g,'&lt;')}”</span>`:''}</div>`).join('')||'<span class="mut">Ancora nessun voto.</span>'}
-faces();loadCfg();pair();props();trends();hist();refresh();
-setInterval(refresh,3000);setInterval(()=>{props();hist()},15000);
+async function reps(){const r=await api('/reports');$('reps').innerHTML=r.map(x=>`<div class="item"><span class="pill">${x.status==='open'?'aperta':'risolta'}</span> ${(x.text||'(solo video segnalato)').replace(/</g,'&lt;')}${x.video_title?` <span class="mut">— video «${x.video_title.replace(/</g,'&lt;')}» tolto</span>`:''}${x.status==='open'?` <a href="#" onclick="fixRep(${x.id});return false">segna risolta</a>`:''}</div>`).join('')||'<span class="mut">Nessuna segnalazione.</span>'}
+async function fixRep(id){await fetch('/api/reports/'+id+'/fixed',{method:'POST'});reps()}
+faces();loadCfg();pair();props();trends();hist();reps();refresh();
+setInterval(refresh,3000);setInterval(()=>{props();hist();reps()},15000);
 </script></body></html>

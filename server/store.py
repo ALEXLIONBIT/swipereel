@@ -21,6 +21,7 @@ DEFAULTS = {
     "height": 1024,
     "notes": "",              # indicazioni libere dell'utente per l'agente (temi, cose da evitare)
     "port": 8787,
+    "vision_model": "qwen2.5vl:7b",   # descrive la tua foto (capelli, vestiti, sfondo) per tenere l'identita'
     "trends_manual": "",      # trend scritti a mano (balletti, suoni, formati) che l'agente deve tenere d'occhio
     "search_url": "",         # opzionale: istanza SearXNG tua, es. http://127.0.0.1:8888 (ricerca web dei trend)
 }
@@ -40,6 +41,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS proposals(
               id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, text TEXT, reference TEXT,
               status TEXT DEFAULT 'pending', video_id INTEGER);
+            CREATE TABLE IF NOT EXISTS reports(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, text TEXT, video_id INTEGER,
+              video_title TEXT, info TEXT, status TEXT DEFAULT 'open');
             CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS log(t REAL, msg TEXT);
             """)
@@ -115,6 +119,27 @@ class Store:
                 self.db.execute("UPDATE videos SET status=?, voted=?, file=? WHERE id=?", (status, time.time(), file, vid))
             else:
                 self.db.execute("UPDATE videos SET status=?, voted=? WHERE id=?", (status, time.time(), vid))
+            self.db.commit()
+
+    # --- segnalazioni dall'app (cosa non va): le leggo per correggere --------------------------
+    def add_report(self, text, video_id=0, video_title="", info=""):
+        with self.lock:
+            cur = self.db.execute("INSERT INTO reports(created,text,video_id,video_title,info) VALUES(?,?,?,?,?)",
+                                  (time.time(), text, video_id, video_title, info))
+            self.db.commit()
+            return cur.lastrowid
+
+    def reports(self, status=None, limit=100):
+        q, args = "SELECT * FROM reports", []
+        if status:
+            q += " WHERE status=?"; args.append(status)
+        with self.lock:
+            rows = self.db.execute(q + " ORDER BY id DESC LIMIT ?", args + [limit]).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_report_status(self, rid, status):
+        with self.lock:
+            self.db.execute("UPDATE reports SET status=? WHERE id=?", (status, rid))
             self.db.commit()
 
     # --- proposte dell'utente (hanno la precedenza sulle idee dell'agente) ---------------------

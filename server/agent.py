@@ -7,7 +7,8 @@ Rules:
 - One clear gag per video, with a strong visual hook in the first second.
 - Prefer physical comedy, absurd situations, surprising escalation, relatable humor and TikTok formats (POV, "when you...", fake news report, cooking disaster, fake product ad, sports commentary, unexpected visitor, tiny/giant things, ...).
 - Never nudity, gore, real celebrities or politicians, hate. Keep it playful.
-- Always refer to the star as "the same person from the start image" (never invent a different face). Do not describe his/her face.
+- The star's face MUST stay large and clearly visible for the ENTIRE video: close-up or medium close-up, mostly facing the camera. No wide shots, no far-away locations, never hide the face or turn it away. The gag happens on or around the face and upper body (expressions, props, objects entering the frame, camera moves, sounds).
+- Clip 1 must begin exactly like the start photo (same framing, background and clothes) and evolve from there. Begin EACH clip prompt with: "The same person from the start image (<short appearance given by the user message>)". Never invent a different person.
 - Clip 1 sets up the gag. Clip 2 continues DIRECTLY from the last frame of clip 1 and delivers the punchline.
 - DANCE / TREND videos: describe the choreography concretely (full-body vertical framing, specific moves, rhythm, repeated beat) and put the music in "Sound:" as a STYLE with tempo (e.g. "upbeat afrobeat, 110 bpm, bass-heavy beat"). Never name a copyrighted song, artist or lyrics: the video model creates its own music.
 - Each clip prompt: English, 60-110 words: scene, action, camera (vertical handheld smartphone footage), lighting, then end with "Sound: ..." (ambient sounds, sound effects, and at most one short spoken line in quotes).
@@ -100,11 +101,39 @@ def make_edit_plan(store, proposal, duration):
     raise RuntimeError(f"Qwen non ha prodotto un piano di montaggio valido: {last}")
 
 
-def make_idea(store, proposal=None):
+def describe_face(store, path):
+    """Una sola volta per foto: un modello di visione descrive capelli, vestiti e sfondo. Serve a LTX per tenere l'identita'."""
+    import base64, os
+    key = "facedesc:" + os.path.basename(path)
+    cached = store.kv_get(key)
+    if cached:
+        return cached
+    cfg = store.cfg
+    img = base64.b64encode(open(path, "rb").read()).decode()
+    body = {"model": cfg.get("vision_model", "qwen2.5vl:7b"), "stream": False, "keep_alive": 0, "think": False,
+            "messages": [{"role": "user", "images": [img], "content":
+                          "Describe this photo as a visual note for a video-generation prompt. English, max 60 words, "
+                          "neutral wording ('the person'). Include: hairstyle and hair color, skin tone, eye color if visible, "
+                          "facial hair or glasses, clothing with colors and logos, background color, camera framing. "
+                          "No name, no exact age, no personality guesses. Output only the description."}],
+            "options": {"temperature": 0.2, "num_predict": 160}}
+    req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=600) as r:
+        text = json.loads(r.read())["message"]["content"].strip()
+    if text:
+        store.kv_set(key, text)
+        store.log("Foto descritta: " + text[:100])
+    return text
+
+
+def make_idea(store, proposal=None, face_desc=""):
     """proposal = dict(text, reference) di una proposta dell'utente: ha la precedenza sull'invenzione libera."""
     import trends
     cfg = store.cfg
     parts = []
+    if face_desc:
+        parts.append("THE STAR, as seen in the start photo: " + face_desc +
+                     "\nThe video starts exactly as that photo. Keep the face large and visible the whole time.")
     if proposal:
         req = "THE USER PERSONALLY REQUESTED THIS VIDEO. Make exactly this (adapt it to 10 seconds, keep the user's intent):\n" + proposal["text"]
         if proposal.get("reference"):

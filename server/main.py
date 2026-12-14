@@ -4,7 +4,7 @@ import contextlib, hmac, io, json, os, re, shutil, subprocess, threading, time
 import qrcode
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
-from PIL import Image
+from PIL import Image, ImageOps
 
 import stt
 import trends
@@ -122,7 +122,7 @@ def faces():
 @app.post("/api/faces")
 async def add_face(file: UploadFile = File(...)):
     try:
-        img = Image.open(io.BytesIO(await file.read())).convert("RGB")
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(await file.read()))).convert("RGB")   # raddrizza le foto da telefono
     except Exception:
         raise HTTPException(400, "non è un'immagine")
     img.thumbnail((1536, 1536))
@@ -223,6 +223,50 @@ async def reason(id: int = Form(...), tags: str = Form("[]"), text: str = Form("
             except Exception as e:
                 store.log(f"Trascrizione fallita: {e}")
         threading.Thread(target=work, daemon=True).start()
+    return {"ok": True}
+
+
+# --- segnalazioni: "cosa non va" dall'app ------------------------------------------------------------------
+@app.post("/api/reports")
+def add_report(text: str = Form(""), video_id: int = Form(0), info: str = Form(""), audio: UploadFile = File(None)):
+    """Segnala un problema (testo e/o vocale). Se riguarda il video che stai guardando, quel video viene TOLTO
+    dal feed e cancellato, e non conta per quello che impara l'agente."""
+    text = text.strip()
+    if audio is not None:
+        path = os.path.join(REASON_DIR, f"report_{int(time.time())}.m4a")
+        with open(path, "wb") as f:
+            shutil.copyfileobj(audio.file, f)
+        try:
+            text = (text + " " + stt.transcribe(path)).strip()
+        except Exception as e:
+            store.log(f"Trascrizione del report fallita: {e}")
+    title = ""
+    if video_id:
+        v = store.get(video_id)
+        if v:
+            title = v["title"]
+            if v["status"] == "pending" and v["file"]:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(v["file"])
+            if v["status"] == "pending":
+                store.set_status(video_id, "reported")      # fuori dal feed e dall'apprendimento
+    if not text and not video_id:
+        raise HTTPException(400, "report vuoto")
+    rid = store.add_report(text[:1500], video_id, title, info[:300])
+    store.log(f"🚩 Report #{rid}: {text[:90]}")
+    return {"id": rid, "text": text, "removed": bool(video_id)}
+
+
+@app.get("/api/reports")
+def get_reports(status: str = ""):
+    return store.reports(status or None)
+
+
+@app.post("/api/reports/{rid}/{status}")
+def report_status(rid: int, status: str):
+    if status not in ("open", "fixed"):
+        raise HTTPException(400, "stato non valido")
+    store.set_report_status(rid, status)
     return {"ok": True}
 
 
