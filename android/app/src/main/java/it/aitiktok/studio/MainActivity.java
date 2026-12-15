@@ -1455,8 +1455,21 @@ public class MainActivity extends Activity {
     }
 
     void showSettings() {
-        new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni")
-                .setMessage("Collegato a: " + prefs.getString("host", "") + (prefs.getString("host2", "").isEmpty() ? "" : "\nDa fuori casa (Tailscale): " + prefs.getString("host2", "")) + "\n\nFoto, trend, qualità e impostazioni dell'agente si cambiano dal PC (http://localhost:8787).")
+        LinearLayout box = vbox();
+        box.setPadding(dp(22), dp(8), dp(22), dp(4));
+        Switch sp = new Switch(this);
+        sp.setText("⚡ Modalità veloce  ");
+        sp.setTextColor(Color.WHITE);
+        sp.setTextSize(16);
+        sp.setChecked(prefs.getBoolean("speed", false));
+        sp.setOnCheckedChangeListener((b, on) -> { prefs.edit().putBoolean("speed", on).apply(); paintSpeed(); });
+        TextView spd = text("Con la modalità veloce attiva, dopo un like o un dislike non ti chiede il motivo.", 12, MUT, false);
+        spd.setPadding(0, dp(2), 0, dp(14));
+        TextView info = text("Collegato a: " + prefs.getString("host", "") + (prefs.getString("host2", "").isEmpty() ? "" : "\nDa fuori casa (Tailscale): " + prefs.getString("host2", "")) + "\n\nFoto, trend, qualità e impostazioni dell'agente si cambiano dal PC (http://localhost:8787).", 14, Color.WHITE, false);
+        box.addView(sp);
+        box.addView(spd);
+        box.addView(info);
+        new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni").setView(box)
                 .setPositiveButton("Chiudi", null)
                 .setNegativeButton("Scollega", (d, w) -> {
                     prefs.edit().remove("host").remove("token").apply();
