@@ -2,6 +2,7 @@
 import contextlib, glob, json, os, random, re, shutil, signal, subprocess, threading, time, urllib.request
 
 import agent
+import nsfw
 import trends
 from store import FACES, VIDEOS
 
@@ -23,7 +24,9 @@ WIDE_WORDS = ("medium shot", "wide shot", "full body", "thighs", "waist up", "mi
 
 
 ID_LOCK = (" IDENTITY LOCK: the person keeps EXACTLY the same face, skin tone, eyes, nose and curly dark brown hair as in the first frame of the "
-           "whole video, in every moment of this clip; the face never changes, ages or becomes someone else.")
+           "whole video, in every moment of this clip; the face never changes, ages or becomes someone else."
+           " The person is FULLY CLOTHED from neck to feet in the same outfit at every moment: no bare skin beyond face, hands and forearms, "
+           "no clothes coming off, shrinking or vanishing, family-friendly content only.")
 
 
 def closing(idea):
@@ -145,6 +148,8 @@ class Worker(threading.Thread):
         out = self.render(idea, face)
         if out is None:         # spento a meta' lavoro
             return
+        if self.nsfw_blocked(out, idea["title"], prop):
+            return
         vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["clip1"],
                           "\n\n".join([idea["clip2"]] + idea["extra"]), out)
         if prop:
@@ -152,6 +157,33 @@ class Worker(threading.Thread):
         s.log(f"Video #{vid} pronto: {idea['title']}")
         s.think("video", f"Video pronto: {idea['title']}", "È in coda sul telefono, aspetta il tuo giudizio.")
         self.errors = 0
+
+    def nsfw_blocked(self, path, title, prop=None):
+        """Filtro nudità: se nei fotogrammi c'e' nudo o roba sessuale, il file viene buttato e non arriva al telefono.
+        Una tua proposta viene rifatta (al massimo 2 volte, poi la segno come non riuscita)."""
+        s = self.store
+        try:
+            self.free_comfy()
+            self.set("video", "Controllo che il video sia pulito...", 99)
+            r = nsfw.check(path, s.cfg)
+        except Exception as e:
+            s.log(f"Filtro nudità non riuscito: {e}")
+            return False
+        if r["level"] not in ("suggestive", "explicit"):
+            return False
+        s.log(f"Filtro nudità: scartato «{title}» ({r['level']}): {r['reason']}")
+        s.think("filtro", f"Ho scartato «{title}»", f"Il filtro nudità ha trovato contenuti non adatti ({r['level']}): {r['reason']}")
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        if prop:
+            k = f"nsfw_retry:{prop['id']}"
+            n = int(s.kv_get(k) or 0) + 1
+            s.kv_set(k, str(n))
+            if n >= 3:
+                s.finish_proposal(prop["id"], status="failed")
+        return True
 
     def free_comfy(self):
         try:
@@ -201,6 +233,8 @@ class Worker(threading.Thread):
                 raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
         out = os.path.join(VIDEOS, f"p_{int(time.time())}.png")
         shutil.copy(src, out)
+        if self.nsfw_blocked(out, idea["title"], prop):
+            return
         vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["prompt"], "", out, kind="photo")
         if prop:
             s.finish_proposal(prop["id"], vid)
@@ -269,7 +303,7 @@ class Worker(threading.Thread):
             if not bg or not os.path.exists(bg):
                 raise RuntimeError("sfondo non generato")
             out = os.path.join(CUTS, f"start_{int(time.time())}.png")
-            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, ",".join(str(c) for c in idea.get("torso", (40, 40, 50))), idea.get("mode", "video")],
+            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, ("none" if self.store.cfg.get("engine", "h3") == "h3" else ",".join(str(c) for c in idea.get("torso", (40, 40, 50)))), idea.get("mode", "video")],
                            check=True, capture_output=True, timeout=120)
             s.think("scena", "Preparo il fotogramma di partenza", f"Ambiente: {scene}\nLa tua testa è ritagliata dal muro della foto "
                     "e messa sopra l'ambiente, con un busto sagomato del colore del vestito scelto: così il video parte con un corpo vero.")
@@ -283,15 +317,28 @@ class Worker(threading.Thread):
         start = self.start_frame(idea, face)
         if not self.store.cfg["enabled"]:
             return None
-        self.store.think("render", "Passo a LTX: genero il video",
+        self.store.think("render", "Passo a MiniMax H3: genero il video" if cfg.get("engine", "h3") == "h3" else "Passo a LTX: genero il video",
                          f"Foto usata: {os.path.basename(face)}{' (composta con la scena)' if start != face else ''}\nDurata: {idea['seconds']} s, {cfg['width']}x{cfg['height']}. "
                          "Scarico Qwen dalla GPU e accendo ComfyUI.")
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
-        cmd = [PY, "-I", LONG, "--image", start, "--seconds", str(idea["seconds"]),
-               "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
-               "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + closing(idea) + ID_LOCK,
-               *[a for c in [idea["clip2"]] + idea["extra"]
-                 for a in ("--part", "Continue seamlessly from the previous shot. " + c + closing(idea) + ID_LOCK)], "--out", out]
+        clips = [idea["clip1"], idea["clip2"]] + list(idea["extra"])
+        if cfg.get("engine", "h3") == "h3":
+            # MiniMax H3 fa fino a 15 s in un colpo solo: raggruppo le scene da 5 s a blocchi di 3 in un unico copione a tempi
+            blocks = []
+            for i in range(0, len(clips), 3):
+                grp = clips[i:i + 3]
+                blocks.append("Timeline (the same person from the start image throughout, consistent face and hair):\n" + "\n".join(
+                    f"[{5 * k}s-{5 * (k + 1)}s] {c}" for k, c in enumerate(grp)) + closing(idea) + ID_LOCK)
+            cmd = [PY, "-I", LONG, "--engine", "h3", "--image", start, "--seconds", str(idea["seconds"]),
+                   "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
+                   "--prompt", "Use the provided start image as the first frame. " + blocks[0],
+                   *[a for b in blocks[1:] for a in ("--part", "Continue seamlessly from the previous shot. " + b)], "--out", out]
+        else:
+            cmd = [PY, "-I", LONG, "--image", start, "--seconds", str(idea["seconds"]),
+                   "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
+                   "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + closing(idea) + ID_LOCK,
+                   *[a for c in clips[1:]
+                     for a in ("--part", "Continue seamlessly from the previous shot. " + c + closing(idea) + ID_LOCK)], "--out", out]
         res = self.run_long(cmd, out)
         if res and start != face:
             self.trim_intro(res)

@@ -15,6 +15,7 @@ DEFAULTS = {
     "model": "coffeemeist3r/qwen4-35b-iq2xxs:latest",
     "ollama_url": "http://127.0.0.1:11434",
     "photo_share": 0.3,       # quota di FOTO assurde (0 = solo video, 1 = solo foto)
+    "engine": "h3",           # motore dei video: h3 (MiniMax H3) oppure ltx
     "max_queue": 1000,         # il worker si mette in pausa con tanti video non ancora giudicati
     "min_free_gb": 8,         # si ferma se il disco ha meno spazio libero
     "seconds": 10,
@@ -22,7 +23,7 @@ DEFAULTS = {
     "height": 1024,
     "notes": "",              # indicazioni libere dell'utente per l'agente (temi, cose da evitare)
     "port": 8787,
-    "vision_model": "qwen2.5vl:7b",   # descrive la tua foto (capelli, vestiti, sfondo) per tenere l'identita'
+    "vision_model": "qwen3-vl:30b-a3b",   # descrive la tua foto (capelli, vestiti, sfondo) per tenere l'identita'
     "trends_manual": "",      # trend scritti a mano (balletti, suoni, formati) che l'agente deve tenere d'occhio
     "search_url": "",         # opzionale: istanza SearXNG tua, es. http://127.0.0.1:8888 (ricerca web dei trend)
 }

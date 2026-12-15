@@ -86,6 +86,7 @@ PC e telefono devono stare sulla stessa rete (Wi-Fi o VPN come Tailscale). Da fu
 - **Download in background**: Scarica (dalla card o dai preferiti, anche con più video scelti) mette tutto in coda; intanto puoi scorrere. Un badge ⬇ in alto sulla card mostra l'avanzamento e permette di annullare.
 - **Fuori casa**: installa Tailscale sul PC e sul telefono (stesso account). L'app impara da sola l'indirizzo Tailscale del PC e, se l'indirizzo di casa non risponde, passa a quello da sola.
 - **Durate esatte**: nelle proposte scrivi «7 secondi», «25 sec»... e il video dura quanto chiesto (3-60 s). Coda massima predefinita: 1000 video.
+- **Motore video**: MiniMax H3 (locale, in ComfyUI) al posto di LTX uncensored: fino a 15 s in un colpo solo (stessa faccia per tutto il video), audio nativo, prompt scritti secondo per secondo. Si cambia con `engine` (`h3` / `ltx`) nella configurazione.
 - **Privacy**: foto, video, voti e vocali stanno in `data/` (ignorata da git). Il codice di abbinamento è in `data/studio.db`.
 
 ## Struttura

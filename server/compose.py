@@ -83,13 +83,13 @@ def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), mode="video", W=576, H=
         torso_rgb = None
     if torso_rgb is None:
         half_neck = sh_y = 0
-    half_neck, sh_y = (0.17 * W, nb + 0.15 * H) if torso_rgb is not None else (0, 0)
+    half_neck, sh_y = (0.13 * W, nb + 0.11 * H) if torso_rgb is not None else (0, 0)
     if torso_rgb is not None:
         top_y = nb - 0.015 * H                          # il busto parte sotto il collo, dietro la dissolvenza
         pts = []
         for u in np.linspace(0, 1, 40):                 # collo -> spalla: prima ripida, poi in discesa lenta
-            k = 1 - (1 - u) ** 2.2
-            pts.append((W / 2 - (half_neck + k * (0.62 * W - half_neck)), top_y + (u ** 1.5) * (sh_y - top_y)))
+            # trapezio: dal collo scende in diagonale verso la spalla (prima era una cupola tonda = "le tette")
+            pts.append((W / 2 - (half_neck + u * (0.62 * W - half_neck)), top_y + (u ** 1.15) * (sh_y - top_y)))
         left = pts + [(-0.1 * W, H + 5)]
         right = [(W - px, py) for px, py in reversed(pts)]
         poly = np.array(left[::-1][::-1] + [(W + 0.1 * W, H + 5)] + right, dtype=np.float32)
@@ -114,5 +114,5 @@ if __name__ == "__main__":
     if sys.argv[1] == "cutout":
         cutout(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "paste":
-        rgb = tuple(int(c) for c in sys.argv[5].split(",")) if len(sys.argv) > 5 else (40, 40, 50)
+        rgb = None if len(sys.argv) > 5 and sys.argv[5] == "none" else (tuple(int(c) for c in sys.argv[5].split(",")) if len(sys.argv) > 5 else (40, 40, 50))
         paste(sys.argv[2], sys.argv[3], sys.argv[4], rgb, sys.argv[6] if len(sys.argv) > 6 else "video")
