@@ -88,15 +88,12 @@ public class MainActivity extends Activity {
     final Set<String> chosen = new LinkedHashSet<>();
     EditText reasonInput;
     JSONObject reasons;
-    TextView speedTv;
-
-    /** Modalità veloce: dopo like/dislike non chiede il motivo. */
-    void paintSpeed() {
-        if (speedTv == null) return;
-        boolean on = prefs.getBoolean("speed", false);
-        speedTv.setText(on ? "⚡ Veloce ON" : "⚡");
-        speedTv.setBackground(rounded(on ? ACC : 0x88000000, 18));
-    }
+    TextView dlTv;
+    static class Job { int id; boolean photo, hq; String title = ""; }
+    final List<Job> dlq = new ArrayList<>();      // download in coda (il primo è quello in lavorazione)
+    boolean dlRun;
+    int dlOk;
+    String dlNow = "";
 
     // registrazione vocale (motivi e proposte)
     MediaRecorder rec;
@@ -362,17 +359,18 @@ public class MainActivity extends Activity {
         emptyTv.setGravity(Gravity.CENTER);
         emptyTv.setPadding(dp(32), 0, dp(32), 0);
         cardHolder.addView(emptyTv, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        speedTv = text("", 13, Color.WHITE, true);
-        speedTv.setPadding(dp(12), dp(6), dp(12), dp(6));
-        FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
-        sp.setMargins(0, dp(10), dp(10), 0);
-        speedTv.setOnClickListener(v -> {
-            prefs.edit().putBoolean("speed", !prefs.getBoolean("speed", false)).apply();
-            paintSpeed();
-            toast(prefs.getBoolean("speed", false) ? "⚡ Modalità veloce: niente motivi dopo il voto" : "Modalità veloce spenta: i motivi tornano");
-        });
-        cardHolder.addView(speedTv, sp);
-        paintSpeed();
+        dlTv = text("", 12, Color.WHITE, true);
+        dlTv.setPadding(dp(12), dp(6), dp(12), dp(6));
+        dlTv.setBackground(rounded(0xCC000000, 18));
+        dlTv.setVisibility(View.GONE);
+        FrameLayout.LayoutParams dp0 = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+        dp0.setMargins(0, dp(10), dp(10), 0);
+        dlTv.setOnClickListener(v -> new AlertDialog.Builder(this, DIALOG).setTitle("Download in corso")
+                .setMessage(dlq.size() + (dlq.size() == 1 ? " elemento" : " elementi") + " in coda (compreso quello in lavorazione).")
+                .setNegativeButton("Annulla tutti", (d, w) -> { dlq.clear(); dlRefresh(); toast("Download annullati"); })
+                .setPositiveButton("Continua", null).show());
+        cardHolder.addView(dlTv, dp0);
+        dlRefresh();
 
         TextView hint = text("⬆ scorri per il prossimo  ·  ⬅ no  ·  sì ➡", 12, MUT, false);
         hint.setGravity(Gravity.CENTER);
@@ -1107,6 +1105,7 @@ public class MainActivity extends Activity {
             final boolean[] selecting = {false};
             final boolean[] dl = {false};
             final Map<Integer, Boolean> photos = new HashMap<>(), hqs = new HashMap<>();
+            final Map<Integer, String> titles = new HashMap<>();
             final Set<Integer> sel = new LinkedHashSet<>();
             final Map<Integer, View> marks = new HashMap<>();       // id -> segno di selezione sulla miniatura
             final Map<Integer, Double> created = new HashMap<>();
@@ -1124,6 +1123,7 @@ public class MainActivity extends Activity {
                 final boolean isPhoto = "photo".equals(o.optString("kind"));
                 created.put(id, o.optDouble("created"));
                 photos.put(id, isPhoto);
+                titles.put(id, title);
                 hqs.put(id, o.optInt("hq") == 1);
                 order.add(id);
                 FrameLayout cell = new FrameLayout(this);
@@ -1186,7 +1186,7 @@ public class MainActivity extends Activity {
                 List<Integer> pick = new ArrayList<>();
                 for (int i : order) if (sel.contains(i)) pick.add(i);   // dal più nuovo al più vecchio
                 dlg.dismiss();
-                batchSave(pick, photos, hqs);
+                batchSave(pick, photos, hqs, titles);
             });
             del.setOnClickListener(v -> {
                 if (!selecting[0]) {                                    // entra in modalità selezione
@@ -1218,72 +1218,11 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Scarica più elementi di fila: per ognuno aspetta l'HD (se manca) e lo salva in galleria, senza aprirlo. */
-    void batchSave(final List<Integer> ids, final Map<Integer, Boolean> photos, final Map<Integer, Boolean> hqs) {
-        final boolean[] stop = {false};
-        final int[] idx = {0}, okc = {0};
-        final TextView msg = text("Preparo...", 15, Color.WHITE, true);
-        msg.setPadding(dp(8), dp(8), dp(8), dp(4));
-        final TextView sub = text("Lascia l'app aperta: creo gli HD che mancano e salvo tutto in galleria.", 12, MUT, false);
-        sub.setPadding(dp(8), 0, dp(8), dp(8));
-        final android.widget.ProgressBar pb = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(ids.size());
-        LinearLayout l = vbox();
-        l.setPadding(dp(16), dp(8), dp(16), dp(8));
-        l.addView(msg);
-        l.addView(pb, new LinearLayout.LayoutParams(-1, dp(8)));
-        l.addView(sub);
-        final AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("⬇ Scarico " + ids.size() + (ids.size() == 1 ? " elemento" : " elementi"))
-                .setView(l).setNegativeButton("Ferma", (d, w) -> stop[0] = true).create();
-        dlg.setCancelable(false);
-        dlg.show();
-        final Runnable[] next = new Runnable[1];
-        final Runnable[] after = new Runnable[1];
-        after[0] = () -> { idx[0]++; ui.post(next[0]); };
-        next[0] = () -> {
-            if (stop[0]) { dlg.dismiss(); toast("Fermato: scaricati " + okc[0] + " su " + ids.size()); return; }
-            if (idx[0] >= ids.size()) {
-                dlg.dismiss();
-                toast("Scaricati " + okc[0] + " su " + ids.size() + " in Filmati/AITikTok");
-                return;
-            }
-            pb.setProgress(idx[0]);
-            final int id = ids.get(idx[0]);
-            final boolean photo = Boolean.TRUE.equals(photos.get(id));
-            final String head = (idx[0] + 1) + "/" + ids.size() + " · ";
-            final Runnable grab = () -> {
-                msg.setText(head + "Scarico...");
-                Api.async(() -> {
-                    File f = new File(getCacheDir(), "dl" + id + (photo ? ".png" : ".mp4"));
-                    f.delete();
-                    Api.download("/api/video/" + id, f);
-                    if (photo) savePhotoToGallery(f, "AITikTok_" + id); else saveToGallery(f, "AITikTok_" + id);
-                    f.delete();
-                    return true;
-                }, (r, e) -> { if (e == null) okc[0]++; else toast("Errore su uno: " + e.getMessage()); after[0].run(); });
-            };
-            if (Boolean.TRUE.equals(hqs.get(id))) { grab.run(); return; }
-            msg.setText(head + "Chiedo l'HD al PC...");
-            final long t0 = System.currentTimeMillis();
-            final Runnable[] poll = new Runnable[1];
-            poll[0] = () -> {
-                if (stop[0]) { ui.post(next[0]); return; }
-                Api.async(() -> new JSONObject(Api.get("/api/hd/" + id)), (j, e) -> {
-                    if (stop[0]) { ui.post(next[0]); return; }
-                    if (e != null) { msg.setText(head + "PC non raggiungibile, riprovo..."); ui.postDelayed(poll[0], 4000); return; }
-                    int hq = j.optInt("hq");
-                    boolean give = hq == -1 || !j.optBoolean("enabled", true) || System.currentTimeMillis() - t0 > 20 * 60 * 1000;
-                    if (hq == 1 || give) { grab.run(); return; }          // se l'HD non arriva, salva la bozza
-                    msg.setText(head + (j.optBoolean("working") ? "Creo l'HD: " + j.optInt("progress") + "%" : "In attesa del PC..."));
-                    ui.postDelayed(poll[0], 3000);
-                });
-            };
-            Api.async(() -> new JSONObject(Api.postJson("/api/hd/" + id, "{}")), (j, e) -> {
-                if (e != null) { toast("Errore: " + e.getMessage()); after[0].run(); return; }
-                poll[0].run();
-            });
-        };
-        next[0].run();
+    /** Aggiunge più elementi alla coda dei download (in background). */
+    void batchSave(final List<Integer> ids, final Map<Integer, Boolean> photos, final Map<Integer, Boolean> hqs, final Map<Integer, String> titles) {
+        int n = 0;
+        for (int id : ids) if (enqueue(id, Boolean.TRUE.equals(photos.get(id)), Boolean.TRUE.equals(hqs.get(id)), titles.get(id))) n++;
+        toast(n == 0 ? "Erano già in coda" : n + (n == 1 ? " download in coda" : " download in coda") + ": intanto continua pure a scorrere");
     }
 
     /** Scorciatoie per selezionare i vecchi: più di 7 / 30 giorni, tutti tranne gli ultimi 10, oppure tutti. */
@@ -1336,56 +1275,71 @@ public class MainActivity extends Activity {
         agentSw.setTrackTintList(new ColorStateList(st, new int[]{0x883DDC84, 0x88FF5D6C}));
     }
 
-    /** Tasto Scarica: il PC crea la versione HD (in testa alla coda), poi la scarico e la salvo in galleria. */
-    void saveHd(final int id, final boolean photo) {
-        final boolean[] done = {false};
-        final TextView msg = text("Chiedo al PC di creare la versione HD...", 15, Color.WHITE, true);
-        msg.setPadding(dp(8), dp(8), dp(8), dp(4));
-        final TextView sub = text("Può volerci qualche minuto (circa 2 per un video). Resta qui: poi lo scarico e lo salvo da solo.", 12, MUT, false);
-        sub.setPadding(dp(8), 0, dp(8), dp(8));
-        final android.widget.ProgressBar pb = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setIndeterminate(true);
-        LinearLayout l = vbox();
-        l.setPadding(dp(16), dp(8), dp(16), dp(8));
-        l.addView(msg);
-        l.addView(pb, new LinearLayout.LayoutParams(-1, dp(8)));
-        l.addView(sub);
-        final AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("✨ Creo la versione HD").setView(l)
-                .setNegativeButton("Annulla", (d, w) -> done[0] = true)
-                .setNeutralButton("Scarica la bozza", null).create();
-        dlg.setCancelable(false);
-        dlg.show();
-        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-            done[0] = true; dlg.dismiss(); fetchAndSave(id, photo, true);
-        });
+    /** Tasto Scarica: mette l'elemento in coda; il PC crea l'HD e il telefono lo salva in galleria, in background. */
+    void saveHd(final int id, final boolean photo, final String title) {
+        if (enqueue(id, photo, false, title)) toast("In coda (" + dlq.size() + "): intanto scorri pure, lo salvo da solo in galleria");
+        else toast("È già in coda");
+    }
+
+    boolean enqueue(int id, boolean photo, boolean hq, String title) {
+        for (Job j : dlq) if (j.id == id) return false;
+        Job j = new Job(); j.id = id; j.photo = photo; j.hq = hq; j.title = title == null ? "" : title;
+        dlq.add(j);
+        dlRefresh();
+        if (!dlRun) { dlRun = true; dlOk = 0; dlNext(); }
+        return true;
+    }
+
+    void dlRefresh() {
+        if (dlTv == null) return;
+        if (dlq.isEmpty()) { dlTv.setVisibility(View.GONE); return; }
+        dlTv.setVisibility(View.VISIBLE);
+        dlTv.setText("⬇ " + dlq.size() + (dlNow.isEmpty() ? "" : " · " + dlNow));
+    }
+
+    void dlNext() {
+        if (dlq.isEmpty()) {
+            dlRun = false; dlNow = ""; dlRefresh();
+            if (dlOk > 0) toast("✅ Download finiti: " + dlOk + (dlOk == 1 ? " salvato" : " salvati") + " in Filmati/AITikTok");
+            return;
+        }
+        final Job j = dlq.get(0);
+        dlNow = "chiedo l'HD";
+        dlRefresh();
+        final Runnable grab = () -> {
+            dlNow = "scarico";
+            dlRefresh();
+            Api.async(() -> {
+                File f = new File(getCacheDir(), "dl" + j.id + (j.photo ? ".png" : ".mp4"));
+                f.delete();
+                Api.download("/api/video/" + j.id, f);
+                if (j.photo) savePhotoToGallery(f, "AITikTok_" + j.id); else saveToGallery(f, "AITikTok_" + j.id);
+                f.delete();
+                return true;
+            }, (r, e) -> {
+                if (e == null) { dlOk++; } else toast("Download non riuscito: " + e.getMessage());
+                dlq.remove(j);
+                dlNext();
+            });
+        };
+        if (j.hq) { grab.run(); return; }
         final long t0 = System.currentTimeMillis();
         final Runnable[] poll = new Runnable[1];
         poll[0] = () -> {
-            if (done[0]) return;
-            Api.async(() -> new JSONObject(Api.get("/api/hd/" + id)), (j, e) -> {
-                if (done[0]) return;
-                if (e != null) { msg.setText("PC non raggiungibile, riprovo..."); ui.postDelayed(poll[0], 4000); return; }
-                int hq = j.optInt("hq");
-                if (hq == 1) { done[0] = true; dlg.dismiss(); fetchAndSave(id, photo, false); return; }
-                if (hq == -1) { done[0] = true; dlg.dismiss(); toast("HD non riuscito: salvo la bozza"); fetchAndSave(id, photo, true); return; }
-                if (!j.optBoolean("enabled", true)) {
-                    done[0] = true; dlg.dismiss();
-                    new AlertDialog.Builder(this, DIALOG).setTitle("L'agente è spento")
-                            .setMessage("Con l'agente spento il PC non crea l'HD. Accendi l'agente e riprova, oppure scarica subito la bozza.")
-                            .setNegativeButton("Annulla", null)
-                            .setPositiveButton("Scarica la bozza", (d, w) -> fetchAndSave(id, photo, true)).show();
-                    return;
-                }
-                msg.setText(j.optBoolean("working") ? "Creo l'HD: " + j.optInt("progress") + "%" : "In attesa: il PC sta finendo un altro lavoro...");
-                if (System.currentTimeMillis() - t0 > 20 * 60 * 1000) {
-                    done[0] = true; dlg.dismiss(); toast("Ci mette troppo: salvo la bozza"); fetchAndSave(id, photo, true); return;
-                }
+            if (!dlq.contains(j)) { dlNext(); return; }          // annullato
+            Api.async(() -> new JSONObject(Api.get("/api/hd/" + j.id)), (r, e) -> {
+                if (!dlq.contains(j)) { dlNext(); return; }
+                if (e != null) { dlNow = "PC non raggiungibile"; dlRefresh(); ui.postDelayed(poll[0], 4000); return; }
+                int hq = r.optInt("hq");
+                boolean give = hq == -1 || !r.optBoolean("enabled", true) || System.currentTimeMillis() - t0 > 20 * 60 * 1000;
+                if (hq == 1 || give) { grab.run(); return; }          // se l'HD non arriva salva la bozza
+                dlNow = r.optBoolean("working") ? "HD " + r.optInt("progress") + "%" : "attendo il PC";
+                dlRefresh();
                 ui.postDelayed(poll[0], 3000);
             });
         };
-        Api.async(() -> new JSONObject(Api.postJson("/api/hd/" + id, "{}")), (j, e) -> {
-            if (done[0]) return;
-            if (e != null) { done[0] = true; dlg.dismiss(); toast("Errore: " + e.getMessage()); return; }
+        Api.async(() -> new JSONObject(Api.postJson("/api/hd/" + j.id, "{}")), (r, e) -> {
+            if (e != null) { toast("Errore: " + e.getMessage()); dlq.remove(j); dlNext(); return; }
             poll[0].run();
         });
     }
@@ -1410,12 +1364,12 @@ public class MainActivity extends Activity {
     }
 
     void saveLiked(int id, String title, boolean photo) {
-        saveHd(id, photo);
+        saveHd(id, photo, title);
     }
 
     void saveCurrent() {
         if (current == null || current.trend) { toast("Nessun video da salvare"); return; }
-        saveHd(current.id, current.photo);
+        saveHd(current.id, current.photo, current.title);
     }
 
     Uri saveToGallery(File f, String name) throws IOException {
@@ -1462,7 +1416,7 @@ public class MainActivity extends Activity {
         sp.setTextColor(Color.WHITE);
         sp.setTextSize(16);
         sp.setChecked(prefs.getBoolean("speed", false));
-        sp.setOnCheckedChangeListener((b, on) -> { prefs.edit().putBoolean("speed", on).apply(); paintSpeed(); });
+        sp.setOnCheckedChangeListener((b, on) -> { prefs.edit().putBoolean("speed", on).apply(); });
         TextView spd = text("Con la modalità veloce attiva, dopo un like o un dislike non ti chiede il motivo.", 12, MUT, false);
         spd.setPadding(0, dp(2), 0, dp(14));
         TextView info = text("Collegato a: " + prefs.getString("host", "") + (prefs.getString("host2", "").isEmpty() ? "" : "\nDa fuori casa (Tailscale): " + prefs.getString("host2", "")) + "\n\nFoto, trend, qualità e impostazioni dell'agente si cambiano dal PC (http://localhost:8787).", 14, Color.WHITE, false);
