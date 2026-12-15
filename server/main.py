@@ -77,7 +77,8 @@ def logo():
 @app.get("/api/status")
 def status():
     c = store.cfg
-    return {"enabled": c["enabled"], "state": worker.state, "pending": store.count("pending"),
+    ts = next((i["ip"] for i in lan_ips() if i["iface"].startswith("tailscale")), "")
+    return {"ts": f"{ts}:{c['port']}" if ts else "", "enabled": c["enabled"], "state": worker.state, "pending": store.count("pending"),
             "liked": store.count("liked"), "disliked": store.count("disliked"), "max_queue": c["max_queue"],
             "faces": len(worker.faces()), "free_gb": round(shutil.disk_usage(DATA).free / 2**30, 1),
             "profile": store.kv_get("profile", ""), "log": store.recent_log(12)}
@@ -178,7 +179,12 @@ def trendcard_audio(tid: int):
 @app.post("/api/trendcards/{tid}/vote")
 async def vote_trendcard(tid: int, request: Request):
     body = await request.json()
-    up = body.get("vote") == "up"
+    v = body.get("vote")
+    if v == "skip":                      # scrollata via: non e' un voto, ma non la rivedi piu'
+        store.vote_trendcard(tid, "skipped")
+        store.log(f"⏭ trend #{tid} saltato")
+        return {"ok": True, "pending": store.count_trendcards()}
+    up = v == "up"
     store.vote_trendcard(tid, "liked" if up else "disliked")
     store.log(f"{'👍' if up else '👎'} trend #{tid}")
     return {"ok": True, "pending": store.count_trendcards()}
@@ -455,7 +461,8 @@ def pair():
 def qr():
     ips = lan_ips()
     ip = ips[0]["ip"] if ips else "127.0.0.1"
-    img = qrcode.make(f"aitiktok://{ip}:{store.cfg['port']}/{store.cfg['token']}")
+    ts = next((i["ip"] for i in ips if i["iface"].startswith("tailscale")), "")
+    img = qrcode.make(f"aitiktok://{ip}:{store.cfg['port']}/{store.cfg['token']}" + (f"?alt={ts}:{store.cfg['port']}" if ts else ""))
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return Response(buf.getvalue(), media_type="image/png")

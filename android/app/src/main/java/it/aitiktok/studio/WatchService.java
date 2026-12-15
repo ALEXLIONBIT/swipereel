@@ -75,8 +75,8 @@ public class WatchService extends Service {
             try {
                 String host = p.getString("host", "");
                 if (!host.isEmpty() && p.getBoolean("ring", true)) {
-                    Api.base = "http://" + host;
-                    Api.token = p.getString("token", "");
+                    if (!host.equals(Api.home) || !p.getString("host2", "").equals(Api.alt))
+                        Api.configure(host, p.getString("host2", ""), p.getString("token", ""));
                     // domande (schede trend): squillo
                     JSONArray cards = new JSONArray(Api.get("/api/trendcards?limit=30"));
                     Set<String> asked = new HashSet<>(p.getStringSet("asked", new HashSet<>()));

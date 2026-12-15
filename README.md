@@ -82,6 +82,8 @@ PC e telefono devono stare sulla stessa rete (Wi-Fi o VPN come Tailscale). Da fu
 - **Squillo**: le domande dell'agente fanno squillare il telefono solo dalle 8 alle 21 e se il Non disturbare è spento. Altrimenti arrivano come notifiche normali.
 - **Swipe**: il gesto si blocca su un asse. Lo scroll verso l'alto è facile e veloce; per votare serve un gesto orizzontale deciso.
 - **Posa ed espressione**: l'agente varia posizione, sguardo ed espressione dei video e non usa sempre il sorriso verso la camera; le richieste di ballo possono avere inquadratura più larga.
+- **Fuori casa**: installa Tailscale sul PC e sul telefono (stesso account). L'app impara da sola l'indirizzo Tailscale del PC e, se l'indirizzo di casa non risponde, passa a quello da sola.
+- **Durate esatte**: nelle proposte scrivi «7 secondi», «25 sec»... e il video dura quanto chiesto (3-60 s). Coda massima predefinita: 1000 video.
 - **Privacy**: foto, video, voti e vocali stanno in `data/` (ignorata da git). Il codice di abbinamento è in `data/studio.db`.
 
 ## Struttura

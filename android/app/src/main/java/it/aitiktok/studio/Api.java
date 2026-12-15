@@ -22,6 +22,33 @@ import java.util.concurrent.Executors;
 final class Api {
     static String base = "";    // http://IP:PORTA
     static String token = "";
+    static String home = "", alt = "";   // indirizzo di casa e indirizzo Tailscale (per quando sei fuori)
+    private static long checked = 0;
+
+    /** Imposta gli indirizzi: usa quello di casa, se non risponde passa da solo a Tailscale. */
+    static void configure(String host, String host2, String tok) {
+        home = host == null ? "" : host; alt = host2 == null ? "" : host2; token = tok == null ? "" : tok;
+        base = "http://" + home; checked = 0;
+    }
+
+    private static boolean reach(String hp) {
+        try {
+            int i = hp.lastIndexOf(':');
+            java.net.Socket s = new java.net.Socket();
+            s.connect(new java.net.InetSocketAddress(hp.substring(0, i), Integer.parseInt(hp.substring(i + 1))), 1500);
+            s.close();
+            return true;
+        } catch (Exception e) { return false; }
+    }
+
+    private static synchronized void pick() {
+        if (alt.isEmpty() || home.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        if (now - checked < 20000) return;
+        checked = now;
+        if (reach(home)) base = "http://" + home;
+        else if (reach(alt)) base = "http://" + alt;
+    }
 
     static final ExecutorService IO = Executors.newFixedThreadPool(4);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -38,6 +65,7 @@ final class Api {
     }
 
     private static HttpURLConnection open(String path, String method, int readTimeoutMs) throws IOException {
+        pick();
         HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
         c.setRequestMethod(method);
         c.setConnectTimeout(6000);

@@ -4,7 +4,7 @@ import json, random, re, urllib.request
 SYSTEM = """You are the creative director of a funny TikTok channel. The star is ONE real person, who appears in the start image (a face photo). You invent short, absurd, visual, instantly-funny 10-second vertical videos starring that person. An AI video model turns your text into two consecutive 5-second clips.
 
 Rules:
-- DURATION: the default is 10 seconds = exactly 2 clips (clip1, clip2) of 5 s each. Use a LONGER video ONLY when the idea truly needs more beats to work (a small story with 3-4 steps, a build-up and a payoff that cannot fit in 10 s) or when the user explicitly asks for a longer video: then set "seconds" to 15 (adds clip3) or 20 (adds clip3 and clip4). Never pad: a simple gag stays at 10. Each clip continues seamlessly from the previous one and must stay simple and readable.
+- DURATION: the default is 10 seconds = exactly 2 clips (clip1, clip2) of 5 s each. If the user asks for an EXACT duration in seconds (any number, e.g. 7, 12, 25), set \"seconds\" to that number and write ceil(N/5) clips named clip1, clip2, clip3, ... (each covers 5 s). Otherwise use a LONGER video ONLY when the idea truly needs more beats to work (a small story with 3-4 steps, a build-up and a payoff that cannot fit in 10 s) or when the user explicitly asks for a longer video: then set "seconds" to 15 (adds clip3) or 20 (adds clip3 and clip4). Never pad: a simple gag stays at 10. Each clip continues seamlessly from the previous one and must stay simple and readable.
 - One clear gag per video, with a strong visual hook in the first second. KEEP IT SIMPLE AND READABLE: one premise, one object, at most two actions per clip, a clear cause and effect. A viewer must understand what is happening within 3 seconds. The absurdity belongs in the premise, not in a complicated chain of events (viewers complained that confusing videos 'non si capiscono').
 - Prefer physical comedy, absurd situations, surprising escalation, relatable humor and TikTok formats (POV, "when you...", fake news report, cooking disaster, fake product ad, sports commentary, unexpected visitor, tiny/giant things, ...).
 - Be WILD and absurd like a real TikTok feed: surreal impossible physics, flying, giant or tiny things, riding improbable animals, meme-style 'brainrot' chaos, sudden absurd twists, fast escalation. Think viral and unhinged, never boring or realistic daily-life only. Every video must be completely different in world, props and format.
@@ -296,8 +296,11 @@ def make_idea(store, proposal=None, face_desc=""):
     # durata chiesta nella proposta (es. "15 o 20 secondi"): se Qwen la ignora, lo facciamo riprovare
     want = 0
     if proposal:
-        nums = [int(n) for n in re.findall(r"\b(15|20)\s*(?:secondi|seconds|sec|s)\b", proposal["text"], re.I)]
-        want = max(nums) if nums else 0
+        # durata esatta chiesta dall'utente (qualsiasi numero: 7, 12, 30 secondi...): viene rispettata
+        nums = [int(n) for n in re.findall(r"\b(\d{1,2})\s*(?:secondi|seconds|secs?|sec|s)\b", proposal["text"], re.I)]
+        nums = [n for n in nums if 3 <= n <= 60]
+        want = nums[0] if len(nums) == 1 else (max(nums) if nums else 0)
+    need = -(-want // 5) if want else 0                  # clip da 5 s necessarie
     # se la richiesta vieta effetti / finali assurdi, i prompt che li contengono vengono scartati
     no_fx = bool(proposal and re.search(r"vietato|niente (?:gelatina|effetti|finale)|senza finale|nessun finale", proposal["text"], re.I))
     FX = re.compile(r"explod|explosion|burst|firework|spark|giant|melt|jelly|gel\b|bubble|liquid|goo|morph|detach|floating head|"
@@ -320,9 +323,9 @@ def make_idea(store, proposal=None, face_desc=""):
                 secs = 10
             secs = secs if secs in (10, 15, 20) else 10
             extra = []
-            for k in (3, 4):
+            for k in range(3, 13):
                 c = str(d.get(f"clip{k}") or "").strip()
-                if k <= secs // 5 and len(c) >= 40 and not c.startswith("(only"):
+                if k <= max(secs // 5, need) and len(c) >= 40 and not c.startswith("(only"):
                     extra.append(c)
             if no_fx and (FX.search(clip1) or FX.search(clip2)):
                 if attempt < 2:
@@ -332,10 +335,12 @@ def make_idea(store, proposal=None, face_desc=""):
                 clip1 = _fx_free(clip1) or clip1                    # ultimo tentativo: tolgo io le frasi con effetti
                 clip2 = "The same shot continues seamlessly, identical framing and lighting, the same slow relaxed motion repeating. " + _fx_free(clip2)
             secs = 10 + 5 * len(extra)          # niente durate senza le relative clip
-            if want and secs < want:
-                hint = (f"\n\nIMPORTANT: the user asked for a {want}-second video. Your answer must have \"seconds\": {want} "
-                        f"and the fields clip1 ... clip{want // 5}, each a full 60-110 word scene prompt that continues the previous one.")
-                raise ValueError(f"durata richiesta {want} s non rispettata ({secs} s)")
+            if want:
+                if 2 + len(extra) < need:
+                    hint = (f"\n\nIMPORTANT: the user asked for EXACTLY {want} seconds. Your answer must have \"seconds\": {want} "
+                            f"and the fields clip1 ... clip{need}, each a full 60-110 word scene prompt that continues the previous one.")
+                    raise ValueError(f"durata richiesta {want} s non rispettata ({2 + len(extra)} clip)")
+                secs = want                      # durata esatta: il video viene tagliato a questi secondi
             return {"title": str(d.get("title") or "Senza titolo")[:80],
                     "description": str(d.get("description") or "")[:300],
                     "why": str(d.get("why") or "")[:600],

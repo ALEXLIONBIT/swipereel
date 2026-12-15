@@ -15,7 +15,7 @@ DEFAULTS = {
     "model": "coffeemeist3r/qwen4-35b-iq2xxs:latest",
     "ollama_url": "http://127.0.0.1:11434",
     "photo_share": 0.3,       # quota di FOTO assurde (0 = solo video, 1 = solo foto)
-    "max_queue": 30,          # il worker si mette in pausa con tanti video non ancora giudicati
+    "max_queue": 1000,         # il worker si mette in pausa con tanti video non ancora giudicati
     "min_free_gb": 8,         # si ferma se il disco ha meno spazio libero
     "seconds": 10,
     "width": 576,

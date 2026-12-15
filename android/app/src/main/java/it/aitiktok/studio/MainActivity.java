@@ -133,8 +133,7 @@ public class MainActivity extends Activity {
     void start() {
         String host = prefs.getString("host", "");
         if (host.isEmpty()) { showSetup(); return; }
-        Api.base = "http://" + host;
-        Api.token = prefs.getString("token", "");
+        Api.configure(host, prefs.getString("host2", ""), prefs.getString("token", ""));
         showMain();
         startWatch();
     }
@@ -144,7 +143,9 @@ public class MainActivity extends Activity {
         Uri d = i == null ? null : i.getData();
         if (d == null || !"aitiktok".equals(d.getScheme()) || d.getHost() == null) return false;
         String path = d.getPath() == null ? "" : d.getPath().replace("/", "");
+        String alt = d.getQueryParameter("alt");
         prefs.edit().putString("host", d.getHost() + ":" + (d.getPort() > 0 ? d.getPort() : 8787))
+                .putString("host2", alt == null ? "" : alt)
                 .putString("token", path).apply();
         return true;
     }
@@ -231,8 +232,7 @@ public class MainActivity extends Activity {
             if (h.isEmpty()) { msg.setText("Inserisci l'indirizzo del PC"); return; }
             if (!h.contains(":")) h += ":8787";
             final String host = h;
-            Api.base = "http://" + host;
-            Api.token = code.getText().toString().trim();
+            Api.configure(host, prefs.getString("host2", ""), code.getText().toString().trim());
             msg.setTextColor(MUT);
             msg.setText("Mi collego...");
             Api.async(() -> Api.get("/api/status"), (r, e) -> {
@@ -380,6 +380,13 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ stato, feed, download
     void pollStatus() {
         Api.async(() -> new JSONObject(Api.get("/api/status")), (j, e) -> {
+            if (j != null) {   // impara da solo l'indirizzo Tailscale del PC (per usare l'app fuori casa)
+                String ts = j.optString("ts", "");
+                if (!ts.isEmpty() && !ts.equals(prefs.getString("host2", ""))) {
+                    prefs.edit().putString("host2", ts).apply();
+                    Api.alt = ts;
+                }
+            }
             if (statusTv == null) return;
             if (e != null) {
                 if (String.valueOf(e.getMessage()).contains("Codice")) { toast("Codice non valido: ricollega il telefono"); showSetup(); return; }
@@ -615,7 +622,11 @@ public class MainActivity extends Activity {
         stampUp.setAlpha(0f);
         stampNo.setAlpha(0f);
         card.animate().translationY(-h * 1.1f).translationX(0).rotation(0).alpha(0.3f).setDuration(120).withEndAction(() -> {
-            if (queue.size() > 1) queue.add(queue.remove(0));
+            if (current != null && current.trend) {          // domande/musica/balli scrollati: non ricompaiono
+                final int tid = current.id;
+                queue.remove(0);
+                Api.async(() -> Api.postJson("/api/trendcards/" + tid + "/vote", "{\"vote\":\"skip\"}"), (r, e) -> { });
+            } else if (queue.size() > 1) queue.add(queue.remove(0));
             current = null;
             video.stopPlayback();
             resetCard();
@@ -774,7 +785,7 @@ public class MainActivity extends Activity {
             f.put("text", text);
             f.put("video_id", String.valueOf(target != null ? target.id : 0));
             f.put("scope", target != null ? "video" : "altro");
-            f.put("info", "app 1.12; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+            f.put("info", "app 1.13; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
                     + "; stato: " + statusTv.getText());
             Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
                 if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
@@ -1333,7 +1344,7 @@ public class MainActivity extends Activity {
 
     void showSettings() {
         new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni")
-                .setMessage("Collegato a: " + prefs.getString("host", "") + "\n\nFoto, trend, qualità e impostazioni dell'agente si cambiano dal PC (http://localhost:8787).")
+                .setMessage("Collegato a: " + prefs.getString("host", "") + (prefs.getString("host2", "").isEmpty() ? "" : "\nDa fuori casa (Tailscale): " + prefs.getString("host2", "")) + "\n\nFoto, trend, qualità e impostazioni dell'agente si cambiano dal PC (http://localhost:8787).")
                 .setPositiveButton("Chiudi", null)
                 .setNegativeButton("Scollega", (d, w) -> {
                     prefs.edit().remove("host").remove("token").apply();
