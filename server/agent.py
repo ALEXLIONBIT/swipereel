@@ -2,7 +2,20 @@
 import json, os, random, re, time, urllib.request
 
 import music
+import trends
 from store import CHARACTERS
+
+
+def _search_concept(store, query, max_snippets=5):
+    """Cerca un concetto/trend/meme su web via SearXNG (se configurato) e ritorna snippet."""
+    base = store.cfg.get("search_url", "").strip()
+    if not base:
+        return ""
+    try:
+        return "\n".join(trends._searx(base, query)[:max_snippets])
+    except Exception:
+        return ""
+
 
 SYSTEM = """You are the creative director of a funny TikTok channel. The star is ONE real person, who appears in the start image (a face photo). You invent short, absurd, visual, instantly-funny 10-second vertical videos starring that person. An AI video model turns your text into two consecutive 5-second clips.
 
@@ -507,6 +520,29 @@ def make_idea(store, proposal=None, face_desc=""):
                 "music_query to that song and version (artist too if you know it), or music_track if it is in the MUSIC LIBRARY; "
                 "then the clip 'Sound:' must match its style/tempo. If the request asks for text/captions on screen, put it in meme_text.")
         parts.append(req)
+    # Se la proposta cita un trend, meme, challenge, formato specifico -> cerca info e dai contesto all'agente
+    if proposal:
+        concept_queries = []
+        txt = proposal["text"]
+        # Pattern: "trend X", "meme Y", "challenge Z", "formato W", "il trend ...", "la challenge ...", "quel trend ..."
+        for m in re.finditer(r"\b(?:trend|meme|challenge|format[o|])[:\s]+([^,.;\n]{3,60})", txt, re.I):
+            concept_queries.append(m.group(1).strip())
+        for m in re.finditer(r"\b(?:il trend|la challenge|il meme|quel trend|quella challenge|quel meme|la challenge|il formato|il ballo|la challenge|sound)\s+(?:di\s+)?([^,.;\n]{3,60})", txt, re.I):
+            concept_queries.append(m.group(1).strip())
+        # Also explicit "cerca", "cos'è", "significa"
+        for m in re.finditer(r"\b(?:cerca|cos[']?è|significa|che cos[']?è)\s+([^,.;\n]{3,60})", txt, re.I):
+            concept_queries.append(m.group(1).strip())
+        seen = set()
+        concept_context = []
+        for cq in concept_queries:
+            cq = cq.strip(' "\'')
+            if len(cq) > 3 and cq.lower() not in seen:
+                seen.add(cq.lower())
+                snip = _search_concept(store, cq + " tiktok trend viral", 3)
+                if snip:
+                    concept_context.append(f"🔎 Ricerca per «{cq}»:\n{snip}")
+        if concept_context:
+            parts.append("CONTESTO EXTRA dalla ricerca web per concetti citati nella proposta:\n" + "\n\n".join(concept_context))
     tr = trends.current(store)
     if tr:
         parts.append("Currently viral on TikTok (use as inspiration for formats, dances, sound styles; adapt, do not copy):\n" + tr[:1100])
