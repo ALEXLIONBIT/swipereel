@@ -1,7 +1,8 @@
 """Il ciclo che non si ferma mai: idea (Qwen) -> video (LTX) -> coda da giudicare. Si comanda con cfg['enabled']."""
-import contextlib, glob, json, os, random, re, shutil, signal, subprocess, threading, time, urllib.request
+import contextlib, glob, json, os, random, re, shutil, signal, subprocess, textwrap, threading, time, urllib.request
 
 import agent
+import music
 import nsfw
 import trends
 from store import FACES, VIDEOS
@@ -118,6 +119,14 @@ class Worker(threading.Thread):
                 return self.edit_proposal(prop)
             s.finish_proposal(prop["id"], status="failed")
             raise RuntimeError("Il video da modificare non esiste piu'")
+        if prop and not prop.get("source"):                  # richiesta di un video preciso oppure indicazione generale?
+            try:
+                verdict = agent.classify_proposal(s, prop["text"])
+            except Exception as e:
+                s.log(f"Classificazione proposta fallita: {e}")
+                verdict = {"general": False}
+            if verdict.get("general"):
+                return self.save_preference(prop, verdict)
         if prop and not prop.get("source") and self.wants_photo(prop["text"]):
             return self.make_photo(prop)            # la tua proposta chiede una foto/immagine
         if not prop and random.random() < s.cfg.get("photo_share", 0.3):       # ogni tanto una FOTO assurda invece del video
@@ -135,12 +144,31 @@ class Worker(threading.Thread):
                 s.finish_proposal(prop["id"], status="failed")
             raise
         s.log(f"Idea{' (tua proposta)' if prop else ''}: {idea['title']}")
+        tags = lambda: " #".join(idea["tags"])
+        plan_lines = ["⏱️ Durata: " + str(idea["seconds"]) + " secondi (" + str(2 + len(idea["extra"])) + " scene da 5 s)",
+                      ("✍️ Testo meme VERO (lo scrivo col PC, ffmpeg): «" + idea["meme_text"] + "» in alto"
+                       if idea.get("meme_text") and idea.get("meme_position") != "bottom"
+                       else "✍️ Testo meme VERO (lo scrivo col PC, ffmpeg): «" + idea["meme_text"] + "» in basso"
+                       if idea.get("meme_text") else "✍️ Testo a schermo: nessuno"),
+                      ("🎵 Canzone VERA: " + (idea.get("music_track") or idea.get("music_query")) +
+                       (" (dalla libreria)" if idea.get("music_track") else " (la scarico dalla ricerca)")
+                       if (idea.get("music_track") or idea.get("music_query")) else "🎵 Musica: audio generato dal modello"),
+                      "👥 Persone secondarie: " + (", ".join(
+                          (s.get_character(c) or {}).get("name", str(c)) for c in idea.get("characters", [])) or "nessuna")]
         s.think("idea", ("Ho letto la tua proposta e ne ho fatto: " if prop else "Nuova idea: ") + idea["title"],
+                "\n".join(plan_lines) + "\n\n" +
                 (idea["why"] + "\n\n" if idea.get("why") else "") + idea["description"] +
-                (f"\n\n⏱️ Durata: {idea['seconds']} secondi" if idea["seconds"] != 10 else "") +
                 "\n\n🎬 Scena 1: " + idea["clip1"] + "\n\n🎬 Scena 2: " + idea["clip2"] +
                 "".join(f"\n\n🎬 Scena {i}: {c}" for i, c in enumerate(idea["extra"], 3)) +
-                "\n\n#" + " #".join(idea["tags"]))
+                "\n\n" + tags())
+        s.think("piano", "Piano completo del video: " + idea["title"],
+                "\n".join(plan_lines) +
+                "\n\n🎬 Timeline:\n" + "\n\n".join(
+                    f"[{i * 5}-{i * 5 + 5}s] {c}" for i, c in enumerate([idea["clip1"], idea["clip2"]] + idea["extra"])) +
+                "\n\n🛠️ Post-produzione ffmpeg: " +
+                ("sostituisco l'audio con la canzone vera" if (idea.get("music_track") or idea.get("music_query")) else "audio del modello invariato") +
+                ("; brucio il testo meme nel video" if idea.get("meme_text") else "") +
+                "; dopo il tuo 👍 rifaccio in HD 1080p")
         if not cfg["enabled"]:
             return
 
@@ -151,12 +179,28 @@ class Worker(threading.Thread):
         if self.nsfw_blocked(out, idea["title"], prop):
             return
         vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["clip1"],
-                          "\n\n".join([idea["clip2"]] + idea["extra"]), out)
+                          "\n\n".join([idea["clip2"]] + idea["extra"]), out, plan=idea)
         if prop:
             s.finish_proposal(prop["id"], vid)
         s.log(f"Video #{vid} pronto: {idea['title']}")
         s.think("video", f"Video pronto: {idea['title']}", "È in coda sul telefono, aspetta il tuo giudizio.")
         self.errors = 0
+
+    def save_preference(self, prop, verdict):
+        """Una proposta che e' un'indicazione generale ("voglio video con i phonk", "usa canzoni di natale") finisce nelle
+        istruzioni dell'agente: vale per OGNI video futuro, non crea un video singolo."""
+        s = self.store
+        inst = verdict["instruction"]
+        old = (s.cfg.get("notes") or "").strip()
+        if inst.lower() not in old.lower():
+            s.cfg["notes"] = (old + "\n" + inst).strip()[-3000:]
+            s.save_cfg()
+        s.finish_proposal(prop["id"], status="done")
+        s.log(f"Indicazione salvata: {inst}")
+        s.think("preferenze", "Nuova indicazione per i tuoi video: " + inst,
+                (verdict.get("reply") + "\n\n" if verdict.get("reply") else "") +
+                "Da ora l'agente segue questa indicazione in ogni video e quando sceglie le canzoni. È scritta anche nelle "
+                "impostazioni del PC (Indicazioni per l'agente).")
 
     def nsfw_blocked(self, path, title, prop=None):
         """Filtro nudità: se nei fotogrammi c'e' nudo o roba sessuale, il file viene buttato e non arriva al telefono.
@@ -219,7 +263,8 @@ class Worker(threading.Thread):
         src = None
         if idea["with_me"]:
             face = random.choice(faces)
-            comp = self.start_frame({"scene": idea["scene"], "torso": idea["torso"], "mode": "photo"}, face)
+            comp = self.start_frame({"scene": idea["scene"], "torso": idea["torso"], "mode": "photo",
+                                     "characters": idea.get("characters", [])}, face)
             if comp != face:
                 src = comp
             else:
@@ -233,9 +278,11 @@ class Worker(threading.Thread):
                 raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
         out = os.path.join(VIDEOS, f"p_{int(time.time())}.png")
         shutil.copy(src, out)
+        if idea.get("meme_text"):
+            self.apply_meme_text(out, idea["meme_text"], idea.get("meme_position", "top"))
         if self.nsfw_blocked(out, idea["title"], prop):
             return
-        vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["prompt"], "", out, kind="photo")
+        vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["prompt"], "", out, kind="photo", plan=idea)
         if prop:
             s.finish_proposal(prop["id"], vid)
         s.log(f"Foto #{vid} pronta: {idea['title']}")
@@ -295,9 +342,14 @@ class Worker(threading.Thread):
                     raise RuntimeError(f"ritaglio non affidabile ({r.stderr.strip()[-80:] or frac})")
             self.set("idea", "Genero lo sfondo della scena...")
             prefix = f"images/swipereel_{int(time.time())}"
-            r = subprocess.run([MAKE_IMAGE, "--prompt", scene + (", empty room with nobody in it" if re.search(r"room|kitchen|office|shop|store|bath|class|studio|garage|lab|bar\b|house|hall", scene, re.I)
-                                       else ", empty place with nobody in it") + ", no people, no hands, no phone, vertical photo, natural light, "
-                                "shallow depth of field, detailed", "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
+            if idea.get("characters"):
+                scene_prompt = (scene + ", include only the secondary characters described above, no other people, no hands, "
+                                "no phone, vertical photo, natural light, shallow depth of field, detailed")
+            else:
+                scene_prompt = (scene + (", empty room with nobody in it" if re.search(r"room|kitchen|office|shop|store|bath|class|studio|garage|lab|bar\b|house|hall", scene, re.I)
+                                         else ", empty place with nobody in it") + ", no people, no hands, no phone, vertical photo, natural light, "
+                                "shallow depth of field, detailed")
+            r = subprocess.run([MAKE_IMAGE, "--prompt", scene_prompt, "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
                                capture_output=True, text=True, timeout=1200)
             bg = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
             if not bg or not os.path.exists(bg):
@@ -341,12 +393,99 @@ class Worker(threading.Thread):
                      for a in ("--part", "Continue seamlessly from the previous shot. " + c + closing(idea) + ID_LOCK)], "--out", out]
         res = self.run_long(cmd, out)
         if res and start != face:
-            self.trim_intro(res)
+            # H3 parte dal collage con la faccia ritagliata (piatta) e la trasforma in volto generato solo dopo ~0.8-1 s
+            self.trim_intro(res, 1.0 if cfg.get("engine", "h3") == "h3" else 0.25)
+        if res:
+            res = self.mux_music(res, idea)
+            if idea.get("meme_text"):
+                self.apply_meme_text(res, idea["meme_text"], idea.get("meme_position", "top"))
         return res
 
+    def mux_music(self, path, idea):
+        """Sostituisce l'audio generato con la canzone VERA scelta (dalla libreria o scaricata dalla ricerca YouTube)."""
+        track, query = idea.get("music_track") or "", idea.get("music_query") or ""
+        if not track and not query:
+            return path
+        s = self.store
+        self.set("video", f"Cerco la canzone: {query or track}...", 0)
+        try:
+            src = music.resolve(track, query)
+        except Exception as e:
+            s.log(f"Canzone non disponibile ({query or track}): {e}")
+            return path
+        if not src:
+            return path
+        idea["music_file"] = os.path.basename(src)
+        try:
+            dur = self.probe(path)[0]
+        except Exception:
+            dur = 10.0
+        try:
+            start = max(0.0, float(idea.get("music_start") or 0))
+        except (TypeError, ValueError):
+            start = 0.0
+        fade = max(0.3, dur - 0.7)
+        tmp = path + ".music.mp4"
+        cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-stream_loop", "-1", "-ss", f"{start:.2f}", "-i", src,
+               "-map", "0:v:0", "-map", "1:a:0", "-t", f"{dur:.2f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+               "-af", f"afade=t=in:st=0:d=0.2,afade=t=out:st={fade:.2f}:d=0.7", "-movflags", "+faststart", tmp]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 10000:
+            os.replace(tmp, path)
+            s.log(f"Canzone aggiunta: {idea['music_file']} (da {start:.1f}s)")
+        else:
+            s.log("Canzone non aggiunta: " + (r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "ffmpeg"))
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(tmp)
+        return path
+
+    def _probe_size(self, path):
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                            "-of", "csv=p=0", path], capture_output=True, text=True, timeout=30)
+        w, h = r.stdout.strip().split(",")[:2]
+        return int(w), int(h)
+
+    def apply_meme_text(self, path, text, position="top"):
+        """Testo meme VERO, scritto nel video/foto con ffmpeg (font grande, bianco, bordo nero), non dall'AI video."""
+        text = (text or "").strip()
+        if not text:
+            return path
+        photo = path.lower().endswith(".png")
+        try:
+            w, h = self._probe_size(path)
+        except Exception as e:
+            self.store.log(f"Testo meme saltato (dimensioni non lette): {e}")
+            return path
+        max_chars = max(12, int(w / 27))
+        lines = textwrap.wrap(text, max_chars)[:3] or [text[:max_chars]]
+        longest = max(len(l) for l in lines)
+        font = max(22, min(int(h / 13), int(w * 0.88 / (longest * 0.60))))
+        txt = path + ".meme.txt"
+        with open(txt, "w") as f:
+            f.write("\n".join(lines))
+        y = "h*0.07" if position != "bottom" else "h*0.76"
+        vf = (f"drawtext=fontfile={FONT}:textfile={txt}:fontsize={font}:fontcolor=white:borderw=5:bordercolor=black:"
+              f"line_spacing=6:expansion=none:x=(w-text_w)/2:y={y}")
+        tmp = path + ".meme" + (".png" if photo else ".mp4")
+        if photo:
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-vf", vf, "-frames:v", "1", tmp]
+        else:
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-vf", vf, "-c:v", "libx264", "-crf", "17",
+                   "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", tmp]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(txt)
+        if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 10000:
+            os.replace(tmp, path)
+        else:
+            self.store.log("Testo meme non applicato: " + (r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "ffmpeg"))
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(tmp)
+        return path
+
     def trim_intro(self, path, secs=0.25):
-        """Toglie il primo quarto di secondo: il busto di partenza e' una sagoma piatta che LTX trasforma in vestito
-        nei primi fotogrammi, e in loop si vedrebbe a ogni giro."""
+        """Toglie l'inizio con il fotogramma di partenza finto (faccia piatta ritagliata/sagoma): H3 ci mette ~0.8-1 s
+        a trasformarlo in un volto vero, quindi in H3 si taglia 1 s; in loop si vedrebbe a ogni giro."""
         tmp = path + ".trim.mp4"
         r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(secs), "-i", path, "-c:v", "libx264", "-crf", "17",
                             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp],
@@ -380,7 +519,7 @@ class Worker(threading.Thread):
             raise
         if out is None:
             return
-        vid = s.add_video(plan["title"], plan["description"], ["edit"], prop["text"], json.dumps(plan, ensure_ascii=False), out)
+        vid = s.add_video(plan["title"], plan["description"], ["edit"], prop["text"], json.dumps(plan, ensure_ascii=False), out, plan=plan)
         s.finish_proposal(prop["id"], vid)
         s.log(f"Video montato #{vid} pronto: {plan['title']}")
         self.errors = 0
@@ -415,8 +554,12 @@ class Worker(threading.Thread):
                     cmd += ["--title", plan["overlay_title"]]
                 if plan["narration"]:
                     cmd += ["--narration", plan["narration"]] + (["--subtitles"] if plan["subtitles"] else [])
-                return self.run_long(cmd, out)
-            return self.ffmpeg_edit(plan, trimmed, dur, has_audio, out, tmp)
+                res = self.run_long(cmd, out)
+            else:
+                res = self.ffmpeg_edit(plan, trimmed, dur, has_audio, out, tmp)
+            if res:
+                res = self.mux_music(res, plan)
+            return res
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

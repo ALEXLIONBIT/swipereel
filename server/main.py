@@ -7,9 +7,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from PIL import Image, ImageOps
 
 import beat
+import music
 import stt
 import trends
-from store import DATA, FACES, LIKED, ROOT, Store
+from store import CHARACTERS, DATA, FACES, LIKED, ROOT, Store
 from worker import Worker
 
 store = Store()
@@ -28,9 +29,37 @@ REASONS = {
 }
 
 
+DISCOVERY_PORT = 8788
+
+
+def discovery_loop():
+    """Risponde alle app sulla stessa rete: l'app trova i server disponibili e l'utente sceglie a quale collegarsi."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("0.0.0.0", DISCOVERY_PORT))
+    except OSError as e:
+        store.log(f"Ricerca server sulla rete non attiva: {e}")
+        return
+    while True:
+        try:
+            data, addr = s.recvfrom(512)
+            if data.strip() != b"SWIPEREEL_DISCOVER":
+                continue
+            port = store.cfg["port"]
+            ts = next((i["ip"] for i in lan_ips() if i["iface"].startswith("tailscale")), "")
+            reply = {"app": "swipereel", "name": socket.gethostname() or "PC", "port": port,
+                     "alt": f"{ts}:{port}" if ts else ""}
+            s.sendto(json.dumps(reply).encode(), addr)
+        except Exception:
+            time.sleep(0.2)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app):
     worker.start()
+    threading.Thread(target=discovery_loop, daemon=True).start()
     yield
 
 THUMBS = os.path.join(DATA, "thumbs")
@@ -48,6 +77,8 @@ def check(request: Request):
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
+    if request.url.path == "/logo.svg":
+        return await call_next(request)
     try:
         check(request)
     except HTTPException as e:
@@ -151,6 +182,55 @@ def del_face(name: str):
     return {"ok": True}
 
 
+# --- persone secondarie (opzionali): cane, amici, altri partecipanti ------------------------------------
+@app.get("/api/characters")
+def characters():
+    return [{"id": c["id"], "name": c["name"], "description": c["description"], "has_photo": bool(c.get("photo"))}
+            for c in store.characters()]
+
+
+@app.post("/api/characters")
+async def add_character(name: str = Form(""), description: str = Form(""), photo: UploadFile = File(None)):
+    name = name.strip()
+    if len(name) < 2:
+        raise HTTPException(400, "scrivi il nome (es. «il cane»)")
+    fname = ""
+    if photo is not None:
+        try:
+            img = ImageOps.exif_transpose(Image.open(io.BytesIO(await photo.read()))).convert("RGB")
+        except Exception:
+            raise HTTPException(400, "la foto non è un'immagine valida")
+        img.thumbnail((1024, 1024))
+        fname = f"char_{int(time.time() * 1000)}.jpg"
+        img.save(os.path.join(CHARACTERS, fname), quality=92)
+    cid = store.add_character(name, description.strip(), fname)
+    store.log(f"👥 Persona secondaria aggiunta: {name}")
+    return {"id": cid, "name": name[:60], "description": description.strip()[:500], "has_photo": bool(fname)}
+
+
+@app.get("/api/characters/{cid}/photo")
+def character_photo(cid: int):
+    c = store.get_character(cid)
+    if not c or not c.get("photo"):
+        raise HTTPException(404)
+    p = os.path.join(CHARACTERS, os.path.basename(c["photo"]))
+    if not os.path.exists(p):
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.delete("/api/characters/{cid}")
+def delete_character(cid: int):
+    c = store.delete_character(cid)
+    if not c:
+        raise HTTPException(404)
+    if c.get("photo"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(CHARACTERS, os.path.basename(c["photo"])))
+    store.log(f"👥 Persona secondaria eliminata: {c['name']}")
+    return {"ok": True}
+
+
 # --- feed, voti, motivi ---------------------------------------------------------------------------------
 @app.get("/api/feed")
 def feed(limit: int = 6):
@@ -164,10 +244,16 @@ def trendcards(limit: int = 3):
 
 @app.get("/api/trendcards/{tid}/audio")
 def trendcard_audio(tid: int):
-    """Anteprima del RITMO (sintetizzata, non la canzone originale) del genere e tempo della scheda."""
+    """Anteprima audio: per le schede musicali la canzone vera (libreria o YouTube, cache in data/previews);
+    altrimenti (o se il download non riesce) il ritmo sintetizzato con genere e tempo della scheda."""
     c = store.get_trendcard(tid)
     if not c:
         raise HTTPException(404)
+    if c.get("kind") == "music":
+        real = music.preview(c["title"])
+        if real:
+            media = "audio/mpeg" if real.lower().endswith(".mp3") else "audio/mp4"
+            return FileResponse(real, media_type=media, headers={"Cache-Control": "max-age=86400"})
     genre, bpm = beat.infer(c["title"], c["description"], c.get("genre"), c.get("bpm"), c["kind"])
     path = os.path.join(THUMBS, f"beat_{genre}_{bpm}.wav")
     os.makedirs(THUMBS, exist_ok=True)
@@ -426,8 +512,57 @@ def del_proposal(pid: int):
 
 @app.get("/api/trends")
 def get_trends():
-    return {"auto": store.kv_get("trends_auto", ""), "updated": float(store.kv_get("trends_at", "0")),
-            "manual": store.cfg["trends_manual"], "search_url": store.cfg["search_url"]}
+    return {"auto": store.kv_get("trends_auto", ""), "songs": store.kv_get("trends_songs", ""),
+            "updated": float(store.kv_get("trends_at", "0")), "manual": store.cfg["trends_manual"],
+            "search_url": store.cfg["search_url"]}
+
+
+# --- canzoni VERE per i video (libreria data/music) ---------------------------------------------------------
+@app.get("/api/music")
+def music_list():
+    return {"tracks": music.tracks(), "max": music.MAX_TRACKS}
+
+
+@app.post("/api/music")
+async def music_upload(files: list[UploadFile] = File(...)):
+    added = []
+    for f in files:
+        suffix = os.path.splitext(f.filename or "")[1].lower()
+        if suffix not in music.EXTS:
+            raise HTTPException(400, "formato non supportato (usa mp3, m4a, wav, ogg, opus, aac, flac)")
+        tmp = os.path.join(music.LIB, f".up_{int(time.time() * 1000)}{suffix}")
+        with open(tmp, "wb") as out:
+            shutil.copyfileobj(f.file, out)
+        try:
+            added.append(music.add_file(tmp, f.filename))
+        except Exception as e:
+            raise HTTPException(400, str(e))
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(tmp)
+    store.log("🎵 Canzoni aggiunte: " + ", ".join(added))
+    return {"added": added, "tracks": music.tracks()}
+
+
+@app.post("/api/music/search")
+def music_search(body: dict):
+    query = str((body or {}).get("query") or "").strip()
+    if not query:
+        raise HTTPException(400, "scrivi il nome di una canzone")
+    try:
+        name = music.find(query) or music.download(query)
+    except Exception as e:
+        raise HTTPException(400, str(e)[-300:])
+    store.log(f"🎵 Canzone scaricata: {name}")
+    return {"name": name, "tracks": music.tracks()}
+
+
+@app.delete("/api/music/{name}")
+def music_delete(name: str):
+    if not music.delete(name):
+        raise HTTPException(404)
+    store.log("🎵 Canzone eliminata: " + os.path.basename(name))
+    return {"ok": True, "tracks": music.tracks()}
 
 
 @app.post("/api/trends/refresh")

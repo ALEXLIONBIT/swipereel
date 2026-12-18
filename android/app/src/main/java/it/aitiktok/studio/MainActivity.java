@@ -3,6 +3,7 @@ package it.aitiktok.studio;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -26,6 +27,10 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -45,7 +50,14 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -56,7 +68,7 @@ import java.util.Set;
 public class MainActivity extends Activity {
     static final int BG = 0xFF0F1115, CARD = 0xFF181B22, LINE = 0xFF2A2F3B, ACC = 0xFF7C5CFF, OK = 0xFF3DDC84,
             BAD = 0xFFFF5D6C, MUT = 0xFF8B93A7;
-    static final int REQ_MIC = 7, REQ_VIDEO = 8, REQ_NOTIF = 9;
+    static final int REQ_MIC = 7, REQ_VIDEO = 8, REQ_NOTIF = 9, REQ_DASH_FILE = 10;
     static volatile boolean foreground;     // l'app e' aperta davanti a te: niente squilli
     static final int DIALOG = android.R.style.Theme_DeviceDefault_Dialog_Alert;
 
@@ -73,6 +85,7 @@ public class MainActivity extends Activity {
     TextView capTitle, capDesc, stampUp, stampNo, emptyTv, statusTv;
     Switch agentSw;
     final List<Item> queue = new ArrayList<>();
+    final List<Item> history = new ArrayList<>();   // video precedentemente scrollati: si torna indietro con lo swipe verso il basso
     final Set<Integer> seen = new HashSet<>();
     final Set<Integer> seenTrend = new HashSet<>();
     LinearLayout trendBox;
@@ -104,6 +117,13 @@ public class MainActivity extends Activity {
     File attachedVideo;
     int attachSourceId;
     TextView attachBtn;
+
+    // ricerca server sulla rete + dashboard PC dentro l'app
+    int setupGen;
+    WebView dashWeb;
+    LinearLayout dashBox;
+    ValueCallback<Uri[]> fileChooseCb;
+    boolean dashResumeVideo;
 
     final Runnable pollR = new Runnable() {
         public void run() { if (!active) return; pollStatus(); ui.postDelayed(this, 4000); }
@@ -218,46 +238,134 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ schermata di collegamento
     void showSetup() {
+        setupGen++;
         root.removeAllViews();
         card = null;
         LinearLayout l = vbox();
-        l.setPadding(dp(24), dp(48), dp(24), dp(24));
+        l.setPadding(dp(24), dp(32), dp(24), dp(24));
         l.addView(text("🎬 AI TikTok", 28, Color.WHITE, true));
-        TextView sub = text("Sul PC apri http://localhost:8787: lì trovi indirizzo e codice (oppure scansiona il QR con la fotocamera).", 14, MUT, false);
-        sub.setPadding(0, dp(8), 0, dp(24));
+        TextView sub = text("Scegli il server trovato in casa o nella rete, poi inserisci il codice di abbinamento (lo vedi sul PC aprendo http://localhost:8787).", 14, MUT, false);
+        sub.setPadding(0, dp(8), 0, dp(14));
         l.addView(sub);
+        TextView scanMsg = text("Cerco server sulla rete...", 13, MUT, false);
+        LinearLayout found = vbox();
+        l.addView(scanMsg);
+        l.addView(found);
+        final String[] picked = {"", ""};      // host e indirizzo Tailscale del server scelto
+        l.addView(text("Oppure inserisci l'indirizzo a mano:", 13, MUT, false));
         EditText addr = field("Indirizzo del PC, es. 192.168.1.20:8787");
         addr.setText(prefs.getString("host", ""));
         addr.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         EditText code = field("Codice di abbinamento");
         code.setText(prefs.getString("token", ""));
         TextView msg = text("", 14, BAD, false);
+        TextView redo = button("🔄 Cerca di nuovo", CARD);
+        redo.setOnClickListener(v -> discoverServers(found, scanMsg, addr, code, msg, picked));
+        l.addView(redo);
         TextView go = button("Collega", ACC);
         go.setOnClickListener(v -> {
             String h = addr.getText().toString().trim().replace("http://", "").replace("/", "");
-            if (h.isEmpty()) { msg.setText("Inserisci l'indirizzo del PC"); return; }
+            if (h.isEmpty()) { msg.setTextColor(BAD); msg.setText("Scegli un server o inserisci l'indirizzo del PC"); return; }
             if (!h.contains(":")) h += ":8787";
             final String host = h;
-            Api.configure(host, prefs.getString("host2", ""), code.getText().toString().trim());
+            final String alt = host.equals(picked[0]) ? picked[1] : "";
+            final String tok = code.getText().toString().trim();
+            Api.configure(host, alt, tok);
             msg.setTextColor(MUT);
             msg.setText("Mi collego...");
             Api.async(() -> Api.get("/api/status"), (r, e) -> {
                 if (e != null) { msg.setTextColor(BAD); msg.setText("Non riesco a collegarmi: " + e.getMessage()); return; }
-                prefs.edit().putString("host", host).putString("token", Api.token).apply();
+                prefs.edit().putString("host", host).putString("host2", alt).putString("token", tok).apply();
                 showMain();
+                startWatch();
             });
         });
         l.addView(addr);
         l.addView(code);
         l.addView(go);
         l.addView(msg);
-        root.addView(l, new FrameLayout.LayoutParams(-1, -2));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(l);
+        root.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        discoverServers(found, scanMsg, addr, code, msg, picked);
+    }
+
+    void discoverServers(LinearLayout found, TextView scanMsg, EditText addr, EditText code, TextView msg, String[] picked) {
+        final int gen = ++setupGen;
+        found.removeAllViews();
+        scanMsg.setText("Cerco server sulla rete...");
+        Api.IO.execute(() -> {
+            List<String[]> servers = new ArrayList<>();
+            DatagramSocket sock = null;
+            try {
+                sock = new DatagramSocket();
+                sock.setBroadcast(true);
+                sock.setSoTimeout(500);
+                byte[] probe = "SWIPEREEL_DISCOVER".getBytes(StandardCharsets.UTF_8);
+                Set<String> targets = new HashSet<>();
+                targets.add("255.255.255.255");
+                for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                    if (!ni.isUp() || ni.isLoopback()) continue;
+                    for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                        if (ia.getBroadcast() != null) targets.add(ia.getBroadcast().getHostAddress());
+                    }
+                }
+                for (int round = 0; round < 2; round++) {
+                    for (String t : targets) {
+                        try { sock.send(new DatagramPacket(probe, probe.length, InetAddress.getByName(t), 8788)); } catch (Exception ignored) { }
+                    }
+                    Thread.sleep(120);
+                }
+                long end = System.currentTimeMillis() + 2200;
+                Set<String> seenHosts = new HashSet<>();
+                byte[] buf = new byte[1024];
+                while (System.currentTimeMillis() < end) {
+                    try {
+                        DatagramPacket p = new DatagramPacket(buf, buf.length);
+                        sock.receive(p);
+                        String s = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
+                        JSONObject o = new JSONObject(s);
+                        if (!"swipereel".equals(o.optString("app"))) continue;
+                        String host = p.getAddress().getHostAddress() + ":" + o.optInt("port", 8787);
+                        if (seenHosts.add(host))
+                            servers.add(new String[]{o.optString("name", host), host, o.optString("alt", "")});
+                    } catch (java.net.SocketTimeoutException te) { /* continua ad ascoltare */ }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (sock != null) sock.close();
+            }
+            final List<String[]> res = servers;
+            ui.post(() -> {
+                if (gen != setupGen) return;
+                found.removeAllViews();
+                if (res.isEmpty()) {
+                    scanMsg.setText("Nessun server trovato. Controlla di essere sulla stessa Wi-Fi del PC (o accendi Tailscale) e tocca «Cerca di nuovo», oppure inserisci l'indirizzo a mano.");
+                    return;
+                }
+                scanMsg.setText("Server trovati — tocca quello del tuo PC:");
+                for (String[] sv : res) {
+                    TextView b = button("🖥️ " + sv[0] + "\n" + sv[1], CARD);
+                    b.setGravity(Gravity.START);
+                    b.setOnClickListener(v -> {
+                        addr.setText(sv[1]);
+                        picked[0] = sv[1];
+                        picked[1] = sv[2];
+                        msg.setTextColor(MUT);
+                        msg.setText("Server scelto: " + sv[0] + " — inserisci il codice e tocca Collega");
+                        code.requestFocus();
+                    });
+                    found.addView(b);
+                }
+            });
+        });
     }
 
     // ------------------------------------------------------------------ schermata principale (swipe)
     void showMain() {
         root.removeAllViews();
         queue.clear();
+        history.clear();
         seen.clear();
         current = null;
         busy = false;
@@ -327,7 +435,7 @@ public class MainActivity extends Activity {
         trendTitle.setPadding(0, dp(10), 0, dp(10));
         trendDesc = text("", 16, 0xFFEFEAFF, false);
         trendDesc.setGravity(Gravity.CENTER);
-        TextView snd = text("🔊 Anteprima del ritmo (stile e tempo, non la canzone originale)", 12, 0xFFEFEAFF, false);
+        TextView snd = text("🔊 Anteprima: la canzone vera (se non disponibile, il ritmo)", 12, 0xFFEFEAFF, false);
         snd.setGravity(Gravity.CENTER);
         snd.setPadding(0, dp(18), 0, 0);
         TextView q = text("Ti piace? ➡ sì   ·   ⬅ no", 14, Color.WHITE, true);
@@ -584,7 +692,7 @@ public class MainActivity extends Activity {
                 }
                 if ((int) st[5] == 2) {                          // scroll: segue il dito in verticale, nessun voto
                     card.setTranslationX(0);
-                    card.setTranslationY(Math.min(0f, dy) * 0.9f);
+                    card.setTranslationY(dy > 0 ? Math.min(dy, dp(90)) * 0.5f : Math.min(0f, dy) * 0.9f);
                     card.setRotation(0);
                     stampUp.setAlpha(0f);
                     stampNo.setAlpha(0f);
@@ -613,7 +721,9 @@ public class MainActivity extends Activity {
                 float hh = Math.max(1, cardHolder.getHeight());
                 int axis = (int) st[5];
                 if (axis == 2) {                                  // scroll: basta un piccolo gesto o un colpetto veloce
-                    if (dy < -hh * 0.07f || vy < -450) skip(); else springBack();
+                    if (dy < -hh * 0.07f || vy < -450) skip();
+                    else if (dy > hh * 0.07f || vy > 450) back();
+                    else springBack();
                     return true;
                 }
                 if (axis == 1 && (dx > w * 0.4f || vx > 2400)) fling(true);          // il voto richiede un gesto deciso
@@ -640,6 +750,10 @@ public class MainActivity extends Activity {
         stampUp.setAlpha(0f);
         stampNo.setAlpha(0f);
         card.animate().translationY(-h * 1.1f).translationX(0).rotation(0).alpha(0.3f).setDuration(120).withEndAction(() -> {
+            if (current != null) {
+                history.add(current);
+                if (history.size() > 30) history.remove(0);
+            }
             if (current != null && current.trend) {          // domande/musica/balli scrollati: non ricompaiono
                 final int tid = current.id;
                 queue.remove(0);
@@ -650,6 +764,32 @@ public class MainActivity extends Activity {
             resetCard();
             showTop();
             ensureDownloads();
+            busy = false;
+        }).start();
+    }
+
+    /** Scroll indietro: riporta il video precedente, quello scrollato via per sbaglio. */
+    void back() {
+        if (busy || current == null || history.isEmpty()) { springBack(); return; }
+        Item prev = null;
+        while (!history.isEmpty()) {
+            Item h = history.remove(history.size() - 1);
+            if (h.trend || (h.ready && h.file != null && h.file.exists())) { prev = h; break; }
+        }
+        if (prev == null) { springBack(); return; }
+        busy = true;
+        stopPreview();
+        final Item target = prev;
+        float h = cardHolder.getHeight();
+        stampUp.setAlpha(0f);
+        stampNo.setAlpha(0f);
+        card.animate().translationY(h * 1.1f).translationX(0).rotation(0).alpha(0.3f).setDuration(120).withEndAction(() -> {
+            video.stopPlayback();
+            queue.remove(target);
+            queue.add(0, target);
+            current = null;
+            resetCard();
+            showTop();
             busy = false;
         }).start();
     }
@@ -803,7 +943,7 @@ public class MainActivity extends Activity {
             f.put("text", text);
             f.put("video_id", String.valueOf(target != null ? target.id : 0));
             f.put("scope", target != null ? "video" : "altro");
-            f.put("info", "app 1.14; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+            f.put("info", "app 1.16; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
                     + "; stato: " + statusTv.getText());
             Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
                 if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
@@ -819,6 +959,7 @@ public class MainActivity extends Activity {
         queue.remove(t);
         if (t.file != null) t.file.delete();
         if (current == t) { current = null; video.stopPlayback(); resetCard(); }
+        history.remove(t);
         showTop();
         ensureDownloads();
     }
@@ -845,6 +986,7 @@ public class MainActivity extends Activity {
     void completeVote(boolean up) {
         if (queue.isEmpty()) return;
         Item t = queue.remove(0);
+        history.remove(t);
         current = null;
         video.stopPlayback();
         resetCard();
@@ -1073,6 +1215,23 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_DASH_FILE) {
+            if (fileChooseCb != null) {
+                Uri[] uris = null;
+                if (res == RESULT_OK && data != null) {
+                    ClipData cp = data.getClipData();
+                    if (cp != null && cp.getItemCount() > 0) {
+                        uris = new Uri[cp.getItemCount()];
+                        for (int i = 0; i < cp.getItemCount(); i++) uris[i] = cp.getItemAt(i).getUri();
+                    } else if (data.getData() != null) {
+                        uris = new Uri[]{data.getData()};
+                    }
+                }
+                fileChooseCb.onReceiveValue(uris);
+                fileChooseCb = null;
+            }
+            return;
+        }
         if (req != REQ_VIDEO || res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         if (attachBtn != null) attachBtn.setText("Copio il video...");
@@ -1419,18 +1578,98 @@ public class MainActivity extends Activity {
         sp.setOnCheckedChangeListener((b, on) -> { prefs.edit().putBoolean("speed", on).apply(); });
         TextView spd = text("Con la modalità veloce attiva, dopo un like o un dislike non ti chiede il motivo.", 12, MUT, false);
         spd.setPadding(0, dp(2), 0, dp(14));
-        TextView info = text("Collegato a: " + prefs.getString("host", "") + (prefs.getString("host2", "").isEmpty() ? "" : "\nDa fuori casa (Tailscale): " + prefs.getString("host2", "")) + "\n\nFoto, trend, qualità e impostazioni dell'agente si cambiano dal PC (http://localhost:8787).", 14, Color.WHITE, false);
+        TextView info = text("Collegato a: " + prefs.getString("host", "") + (prefs.getString("host2", "").isEmpty() ? "" : "\nDa fuori casa (Tailscale): " + prefs.getString("host2", "")) + "\n\nFoto, persone secondarie, trend, canzoni e impostazioni dell'agente si cambiano dalla Dashboard PC, anche dal telefono.", 14, Color.WHITE, false);
+        info.setPadding(0, dp(8), 0, dp(8));
         box.addView(sp);
         box.addView(spd);
         box.addView(info);
-        new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni").setView(box)
+        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni").setView(box)
                 .setPositiveButton("Chiudi", null)
                 .setNegativeButton("Scollega", (d, w) -> {
                     prefs.edit().remove("host").remove("token").apply();
                     ui.removeCallbacks(pollR);
                     ui.removeCallbacks(feedR);
                     showSetup();
-                }).show();
+                }).create();
+        TextView dash = button("📊 Dashboard del PC", ACC);
+        dash.setOnClickListener(v -> { dlg.dismiss(); showDashboard(); });
+        box.addView(dash, 0);
+        dlg.show();
+    }
+
+    /** La dashboard del PC (stessa pagina web) dentro l'app, con upload di foto/file. */
+    void showDashboard() {
+        ui.removeCallbacks(pollR);
+        ui.removeCallbacks(feedR);
+        stopPreview();
+        if (sheet != null) { root.removeView(sheet); sheet = null; }
+        if (video != null) { try { if (video.isPlaying()) video.pause(); } catch (Exception ignored) { } }
+        root.removeAllViews();
+        card = null;
+        LinearLayout col = vbox();
+        LinearLayout bar = hbox();
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        TextView back = iconBtn("←");
+        back.setOnClickListener(v -> closeDashboard());
+        bar.addView(back);
+        TextView title = text("📊 Dashboard PC", 18, Color.WHITE, true);
+        title.setPadding(dp(4), 0, 0, 0);
+        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView reload = iconBtn("🔄");
+        reload.setOnClickListener(v -> { if (dashWeb != null) dashWeb.reload(); });
+        bar.addView(reload);
+        col.addView(bar);
+        WebView w = new WebView(this);
+        dashWeb = w;
+        WebSettings st = w.getSettings();
+        st.setJavaScriptEnabled(true);
+        st.setDomStorageEnabled(true);
+        st.setAllowFileAccess(true);
+        st.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        w.setBackgroundColor(BG);
+        w.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (fileChooseCb != null) { try { fileChooseCb.onReceiveValue(null); } catch (Exception ignored) { } }
+                fileChooseCb = cb;
+                try {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    if (params != null && params.getAcceptTypes() != null) {
+                        for (String a : params.getAcceptTypes()) {
+                            if (a != null && !a.trim().isEmpty()) { i.setType(a.startsWith(".") ? "*/*" : a); break; }
+                        }
+                    }
+                    if (params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    startActivityForResult(Intent.createChooser(i, "Scegli file"), REQ_DASH_FILE);
+                    return true;
+                } catch (Exception e) {
+                    fileChooseCb = null;
+                    return false;
+                }
+            }
+        });
+        col.addView(w, new LinearLayout.LayoutParams(-1, 0, 1f));
+        root.addView(col, new FrameLayout.LayoutParams(-1, -1));
+        w.loadUrl(Api.base + "/?t=" + Uri.encode(Api.token));
+    }
+
+    void closeDashboard() {
+        if (dashWeb != null) {
+            try { dashWeb.stopLoading(); dashWeb.loadUrl("about:blank"); dashWeb.destroy(); } catch (Exception ignored) { }
+            dashWeb = null;
+        }
+        if (fileChooseCb != null) {
+            try { fileChooseCb.onReceiveValue(null); } catch (Exception ignored) { }
+            fileChooseCb = null;
+        }
+        showMain();
+    }
+
+    @Override public void onBackPressed() {
+        if (dashWeb != null) { closeDashboard(); return; }
+        super.onBackPressed();
     }
 
     // ------------------------------------------------------------------ utilità di interfaccia

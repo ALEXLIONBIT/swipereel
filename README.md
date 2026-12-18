@@ -21,7 +21,11 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 - **Durata variabile**: di base 10 secondi (2 clip da 5 s). Se l'idea è complicata, o la proposta chiede un video più lungo, l'agente sceglie 15 o 20 secondi (3 o 4 clip in catena). Più lungo significa più tempo di generazione e di HD.
 - **Regole dell'agente**: sei un ragazzo (niente look o trend femminili come base delle idee, salvo richiesta esplicita tua); vestiti sempre coperti e non rivelanti; esplosioni cinematografiche; audio semplice con un ritmo chiaro; proposte vaghe = una sola gag concreta e veloce sul tema esatto; il video parte con un busto nel colore del vestito e il primo quarto di secondo viene tagliato. Niente video su persone reali legate a reati gravi (la proposta viene segnata come non eseguita).
 - **Foto assurde**: ogni tanto, al posto del video, una foto folle (una mucca in ufficio, un rinoceronte volante) generata con Z-Image. Si giudicano nello stesso swipe; la quota si regola con `photo_share`. Se una proposta parla di «foto» o «immagini» (e non di «video»), o se l'idea lo richiede, la foto è **con la tua faccia** incollata su uno sfondo assurdo (es. un razzo sulla luna).
-- **Schede trend, balli e musica**: l'agente le elenca e ti chiede «ti piace?» nello stesso swipe, con un'anteprima del ritmo (sintetizzata: stile e tempo, non la canzone originale). Le risposte guidano le idee. Se non rispondi, le schede scadono dopo 2 ore e l'agente va avanti da solo.
+- **Schede trend, balli e musica**: l'agente le elenca e ti chiede «ti piace?» nello stesso swipe. Per le schede musicali l'anteprima suona la **canzone vera** (dalla libreria o scaricata da YouTube, cache in `data/previews`; se non disponibile ripiega su un ritmo sintetizzato con genere e tempo). Le risposte guidano le idee. Se non rispondi, le schede scadono dopo 2 ore e l'agente va avanti da solo. Tra le schede mette **canzoni vere** di tendenza: phonk, funk, slowed/sped-up, hit del momento e canzoni di Natale in stagione (classifiche Spotify pubbliche via kworb + tracklist dei mix virali su YouTube, più SearXNG se configurato).
+- **🎵 Canzoni vere nei video**: l'agente sceglie una canzone vera per il video (dalla **libreria** `data/music`, oppure la scarica cercandola su YouTube con yt-dlp quando la chiedi tu, es. «con LUNATIC slowed» o «con Jingle Bell Rock»). In post-produzione l'audio generato viene sostituito con la canzone, con dissolvenza; vale anche per i montaggi di un video esistente («metti la canzone X»). La libreria si gestisce dal pannello PC (carica file o cerca per nome). Spotify non si può scaricare (DRM): la ricerca usa YouTube.
+- **✍️ Testo meme vero**: per ogni video o foto l'agente decide un breve testo meme in italiano e il PC lo scrive davvero nel video con ffmpeg (lettere bianche, bordo nero, in alto o in basso): non è l'AI video a disegnarlo.
+- **📋 Piano completo per ogni video**: ogni video nasce con un piano salvato (durata, timeline scena per scena, testo meme, canzone e punto di partenza, passi di post-produzione); lo leggi in Thinking alla scheda «Piano completo del video».
+- **Proposte generali o precise**: il campo «Proponi un video all'AI» serve sia per un video preciso sia per dire che tipo di video vuoi («voglio più video con canzoni phonk», «usa canzoni di natale», «video più lunghi»): in quel caso l'indicazione finisce nelle istruzioni dell'agente e vale per tutti i video futuri.
 - **🔔 Squillo**: un servizio in background ti fa suonare il telefono (suoneria ripetuta fino a 1 minuto) quando c'è una domanda nuova, anche con l'app chiusa; per i video nuovi c'è una notifica normale. Serve essere sulla stessa rete del PC.
 - **🗑 Elimina dai preferiti**: scegli le miniature da eliminare, oppure «Vecchi…» (oltre 7 o 30 giorni, tutti tranne gli ultimi 10). L'agente ricorda comunque che ti erano piaciuti.
 - **🚩 Report**: tocca la bandierina in alto, scrivi o racconta cosa non va. Il video che stai guardando viene tolto dal feed e cancellato, e la segnalazione compare nel pannello PC ("Segnalazioni dal telefono"). Se stai guardando un video scegli se la segnalazione riguarda **quel video** (viene tolto) oppure **altro** (l'app in generale: il video resta).
@@ -30,7 +34,10 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 - **Proposte** 💡: scrivi o racconta un video che vuoi. Passa davanti alle idee dell'agente.
 - **Montaggio**: allega un video (o scegline uno tra i preferiti) e scrivi cosa cambiare. Taglio, velocità, titolo, dissolvenze e voce narrante con ffmpeg; cambio di stile o contenuto con LTX video-to-video.
 - **Trend**: scrivi nel pannello i balletti e i suoni del momento, incolla link TikTok nelle proposte (si leggono solo i metadati pubblici) o collega una tua istanza SearXNG per la ricerca automatica.
-- **Pannello PC** su `http://localhost:8787`: foto del viso, interruttore, stato, impostazioni, QR per collegare il telefono, cosa ha imparato l'agente.
+- **👥 Persone secondarie (opzionali)**: nel pannello puoi aggiungere un cane, amici o altri partecipanti (nome, descrizione e foto facoltativa). L'agente può metterli in alcuni video o foto quando servono alla gag, ma non devono apparire per forza: il protagonista resti tu.
+- **📊 Dashboard PC sul telefono**: ingranaggio ⚙️ in alto → «Dashboard del PC»: la stessa dashboard del PC (foto, persone secondarie, trend, canzoni, proposte, registro) dentro l'app, con caricamento di foto e file.
+- **📡 Scelta del server al primo avvio**: l'app cerca da sola i server SwipeReel sulla stessa rete (UDP broadcast, porta 8788), te li elenca e ti fa scegliere a quale collegarti; in alternativa inserisci indirizzo e codice a mano o scansioni il QR. Non si collega più da sola senza scelta.
+- **Pannello PC** su `http://localhost:8787`: foto del viso, persone secondarie, interruttore, stato, impostazioni, QR per collegare il telefono, cosa ha imparato l'agente.
 
 ## Requisiti
 
@@ -65,7 +72,7 @@ COMFY_PY=/percorso/comfyui-venv/bin/python
 
 1. Installa `SwipeReel.apk` sul telefono: scaricalo dalla pagina **Releases** del repository (serve accedere a GitHub, il repo è privato) oppure compilalo con `./install.sh --apk`. Da PC: `adb install -r SwipeReel.apk`.
 2. Apri `http://localhost:8787` sul PC: lì vedi indirizzo, codice e QR.
-3. Nell'app inserisci indirizzo e codice (oppure scansiona il QR con la fotocamera: si apre l'app già collegata).
+3. Nell'app scegli il tuo PC tra i server trovati sulla rete (oppure inserisci indirizzo e codice a mano, o scansiona il QR con la fotocamera: si apre l'app già collegata).
 4. Carica almeno una tua foto frontale nel pannello e accendi l'**Agente**.
 
 PC e telefono devono stare sulla stessa rete (Wi-Fi o VPN come Tailscale). Da fuori rete il server richiede sempre il codice di abbinamento.
@@ -74,13 +81,13 @@ PC e telefono devono stare sulla stessa rete (Wi-Fi o VPN come Tailscale). Da fu
 
 - **GPU condivisa**: Qwen e LTX non entrano insieme in 12 GB. Il ciclo li alterna: mentre genera, la GPU non è libera per altro. Spegni l'interruttore per riaverla.
 - **Tempi**: ogni video richiede alcuni minuti. La coda si ferma a 30 video non giudicati (impostabile) o se lo spazio libero scende sotto 8 GB.
-- **Musica**: LTX crea una musica propria nello stile descritto; non può usare una canzone reale.
-- **Faccia**: il video parte da una tua foto come primo fotogramma; la somiglianza può calare nel corso della clip.
-- **Trend TikTok**: TikTok non offre un'API pubblica per i trend, e questo progetto non fa scraping delle sue API interne. Le fonti sono quelle elencate sopra.
+- **Musica**: di base il video ha la musica generata dal modello video; se il piano sceglie una canzone vera la sostituisce con quella originale. Se in una proposta o nelle indicazioni chiedi un titolo o un genere (phonk, funk, natale, trap...), l'agente mette una canzone vera di quel titolo/genere: prima dalla libreria in `data/music/` (pannello PC), altrimenti la scarica con yt-dlp dalla ricerca YouTube.
+- **Faccia**: il video parte da una tua foto come primo fotogramma; la somiglianza può calare nel corso della clip. In MiniMax H3 i primi 0,8-1 s sono un passaggio dal ritaglio piatto al volto generato: vengono tagliati in automatico.
+- **Trend TikTok**: TikTok non offre un'API pubblica per i trend, e questo progetto non fa scraping delle sue API interne. Le fonti sono quelle elencate sopra (trend scritti a mano, link TikTok incollati, SearXNG opzionale, classifiche Spotify pubbliche e ricerca YouTube via yt-dlp).
 - **Interruttore agente**: verde = acceso, rosso = spento (app e pannello PC).
 - **Scarica**: il tasto ⬇ (e «Guarda e salva» nei preferiti) chiede al PC di creare prima la versione HD, con priorità, e poi la scarica e la salva in galleria. Serve l'agente acceso; se l'HD non riesce si può salvare la bozza.
 - **Squillo**: le domande dell'agente fanno squillare il telefono solo dalle 8 alle 21 e se il Non disturbare è spento. Altrimenti arrivano come notifiche normali.
-- **Swipe**: il gesto si blocca su un asse. Lo scroll verso l'alto è facile e veloce; per votare serve un gesto orizzontale deciso.
+- **Swipe**: il gesto si blocca su un asse. Lo scroll verso l'alto è facile e veloce; per votare serve un gesto orizzontale deciso. Scorrendo verso il basso si torna al video precedente (fino a 30 indietro), per rimediare a uno scroll fatto per sbaglio.
 - **Posa ed espressione**: l'agente varia posizione, sguardo ed espressione dei video e non usa sempre il sorriso verso la camera; le richieste di ballo possono avere inquadratura più larga.
 - **Modalità veloce**: si attiva dalle impostazioni (⚙️); con la modalità attiva like e dislike non chiedono il motivo.
 - **Download in background**: Scarica (dalla card o dai preferiti, anche con più video scelti) mette tutto in coda; intanto puoi scorrere. Un badge ⬇ in alto sulla card mostra l'avanzamento e permette di annullare.
@@ -92,7 +99,7 @@ PC e telefono devono stare sulla stessa rete (Wi-Fi o VPN come Tailscale). Da fu
 ## Struttura
 
 ```
-server/        API + pannello web (FastAPI): main.py, worker.py, agent.py, trends.py, stt.py, store.py
+server/        API + pannello web (FastAPI): main.py, worker.py, agent.py, trends.py, music.py, stt.py, store.py
 android/       app Android (Java, nessuna dipendenza esterna)
 assets/        logo e banner
 install.sh     installatore      run.sh / install-service.sh   avvio e servizio

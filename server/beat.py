@@ -4,10 +4,11 @@ import wave
 import numpy as np
 
 SR = 22050
-GENRES = ("phonk", "trap", "house", "pop", "afrobeat", "reggaeton", "hiphop", "lofi")
-KEYWORDS = [("phonk", "phonk"), ("drill", "trap"), ("trap", "trap"), ("house", "house"), ("edm", "house"), ("techno", "house"),
-            ("afro", "afrobeat"), ("amapiano", "afrobeat"), ("reggaeton", "reggaeton"), ("dembow", "reggaeton"),
-            ("lo-fi", "lofi"), ("lofi", "lofi"), ("hip", "hiphop"), ("boom", "hiphop"), ("pop", "pop"), ("sped", "pop")]
+GENRES = ("phonk", "funk", "trap", "house", "pop", "afrobeat", "reggaeton", "hiphop", "lofi")
+KEYWORDS = [("phonk", "phonk"), ("funk", "funk"), ("drill", "trap"), ("trap", "trap"), ("house", "house"), ("edm", "house"),
+            ("techno", "house"), ("afro", "afrobeat"), ("amapiano", "afrobeat"), ("reggaeton", "reggaeton"),
+            ("dembow", "reggaeton"), ("lo-fi", "lofi"), ("lofi", "lofi"), ("hip", "hiphop"), ("boom", "hiphop"),
+            ("pop", "pop"), ("slowed", "phonk"), ("sped", "pop")]
 
 
 def infer(title, desc, genre=None, bpm=None, kind="trend"):
@@ -16,7 +17,7 @@ def infer(title, desc, genre=None, bpm=None, kind="trend"):
     if not bpm:
         import re
         m = re.search(r"(\d{2,3})\s*bpm", text)
-        bpm = int(m.group(1)) if m else {"phonk": 130, "trap": 140, "house": 124, "pop": 120, "afrobeat": 108,
+        bpm = int(m.group(1)) if m else {"phonk": 130, "funk": 130, "trap": 140, "house": 124, "pop": 120, "afrobeat": 108,
                                          "reggaeton": 96, "hiphop": 92, "lofi": 78}[g]
     return g, int(min(max(bpm, 70), 170))
 
@@ -60,6 +61,7 @@ def render(genre, bpm, out_path, bars=4):
 
     kinds = {  # passo (0-15) in cui suona ogni strumento
         "phonk":    dict(k=[0, 3, 8, 10], s=[4, 12], h=list(range(0, 16, 2)), cow=[0, 3, 6, 10, 12], bass=[0, 3, 8, 10]),
+        "funk":     dict(k=[0, 3, 6, 10, 12], s=[4, 12], h=list(range(0, 16, 2)), cow=[0, 2, 6, 10, 14], bass=[0, 3, 6, 10]),
         "trap":     dict(k=[0, 7, 10], s=[8], h=list(range(16)), cow=[], bass=[0, 7, 10]),
         "house":    dict(k=[0, 4, 8, 12], s=[4, 12], h=[2, 6, 10, 14], cow=[], bass=[2, 6, 10, 14]),
         "pop":      dict(k=[0, 4, 8, 12], s=[4, 12], h=list(range(0, 16, 2)), cow=[], bass=[0, 6, 8, 14]),
@@ -68,9 +70,9 @@ def render(genre, bpm, out_path, bars=4):
         "hiphop":   dict(k=[0, 7, 10], s=[4, 12], h=list(range(0, 16, 2)), cow=[], bass=[0, 7, 10]),
         "lofi":     dict(k=[0, 10], s=[4, 12], h=list(range(0, 16, 4)), cow=[], bass=[0, 10]),
     }[genre]
-    root = {"phonk": 43.65, "trap": 46.25, "house": 55.0, "pop": 55.0, "afrobeat": 49.0, "reggaeton": 55.0, "hiphop": 49.0, "lofi": 55.0}[genre]
+    root = {"phonk": 43.65, "funk": 43.65, "trap": 46.25, "house": 55.0, "pop": 55.0, "afrobeat": 49.0, "reggaeton": 55.0, "hiphop": 49.0, "lofi": 55.0}[genre]
     scale = [1, 1.2, 1.333, 1.5, 1.8]                    # pentatonica minore sopra la tonica
-    kick, melo_shape = _kick(), ("square" if genre in ("phonk", "pop", "house") else "saw")
+    kick, melo_shape = _kick(), ("square" if genre in ("phonk", "funk", "pop", "house") else "saw")
     for b in range(bars):
         base = b * spb
         degree = [0, 0, 3, 2][b % 4]                     # piccola progressione

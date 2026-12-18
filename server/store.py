@@ -6,7 +6,8 @@ DATA = os.path.join(ROOT, "data")
 VIDEOS = os.path.join(DATA, "videos")      # video da giudicare
 LIKED = os.path.join(DATA, "liked")        # video con pollice in su (salvati)
 FACES = os.path.join(DATA, "faces")        # foto del volto
-for d in (DATA, VIDEOS, LIKED, FACES):
+CHARACTERS = os.path.join(DATA, "characters")   # foto delle persone/animali secondari (opzionali)
+for d in (DATA, VIDEOS, LIKED, FACES, CHARACTERS):
     os.makedirs(d, exist_ok=True)
 
 DEFAULTS = {
@@ -53,11 +54,15 @@ class Store:
               status TEXT DEFAULT 'pending', voted REAL);
             CREATE TABLE IF NOT EXISTS thoughts(
               id INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, kind TEXT, title TEXT, body TEXT);
+            CREATE TABLE IF NOT EXISTS characters(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, name TEXT, description TEXT, photo TEXT);
             """)
             # motivo del voto: chip scelti, testo scritto/trascritto dal vocale, file audio
             for tbl, col in (("videos", "reason_tags TEXT"), ("videos", "reason_text TEXT"),
                              ("videos", "reason_audio TEXT"), ("proposals", "source TEXT"),
-                             ("videos", "hq INTEGER DEFAULT 0"), ("videos", "kind TEXT DEFAULT 'video'"), ("videos", "deleted INTEGER DEFAULT 0"), ("trendcards", "genre TEXT"), ("trendcards", "bpm INTEGER")):
+                             ("videos", "hq INTEGER DEFAULT 0"), ("videos", "kind TEXT DEFAULT 'video'"),
+                             ("videos", "deleted INTEGER DEFAULT 0"), ("trendcards", "genre TEXT"),
+                             ("trendcards", "bpm INTEGER"), ("videos", "plan TEXT")):
                 try:
                     self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN {col}")
                 except sqlite3.OperationalError:
@@ -111,11 +116,12 @@ class Store:
         return [dict(r) for r in rows]
 
     # --- video --------------------------------------------------------------
-    def add_video(self, title, description, tags, clip1, clip2, file, kind="video"):
+    def add_video(self, title, description, tags, clip1, clip2, file, kind="video", plan=None):
         with self.lock:
             cur = self.db.execute(
-                "INSERT INTO videos(created,title,description,tags,clip1,clip2,file,kind) VALUES(?,?,?,?,?,?,?,?)",
-                (time.time(), title, description, json.dumps(tags, ensure_ascii=False), clip1, clip2, file, kind))
+                "INSERT INTO videos(created,title,description,tags,clip1,clip2,file,kind,plan) VALUES(?,?,?,?,?,?,?,?,?)",
+                (time.time(), title, description, json.dumps(tags, ensure_ascii=False), clip1, clip2, file, kind,
+                 json.dumps(plan, ensure_ascii=False) if plan is not None else None))
             self.db.commit()
             return cur.lastrowid
 
@@ -235,6 +241,32 @@ class Store:
         with self.lock:
             self.db.execute("UPDATE reports SET status=? WHERE id=?", (status, rid))
             self.db.commit()
+
+    # --- persone secondarie (opzionali): il cane, amici, altri partecipanti -----------------------------
+    def add_character(self, name, description="", photo=""):
+        with self.lock:
+            cur = self.db.execute("INSERT INTO characters(created,name,description,photo) VALUES(?,?,?,?)",
+                                  (time.time(), name[:60], description[:500], photo or ""))
+            self.db.commit()
+            return cur.lastrowid
+
+    def characters(self):
+        with self.lock:
+            return [dict(r) for r in self.db.execute("SELECT * FROM characters ORDER BY id")]
+
+    def get_character(self, cid):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM characters WHERE id=?", (cid,)).fetchone()
+        return dict(r) if r else None
+
+    def delete_character(self, cid):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM characters WHERE id=?", (cid,)).fetchone()
+            if not r:
+                return None
+            self.db.execute("DELETE FROM characters WHERE id=?", (cid,))
+            self.db.commit()
+            return dict(r)
 
     # --- proposte dell'utente (hanno la precedenza sulle idee dell'agente) ---------------------
     def add_proposal(self, text, reference="", source=""):

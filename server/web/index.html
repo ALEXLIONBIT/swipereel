@@ -27,6 +27,7 @@ textarea{min-height:76px;resize:vertical}label{display:block;color:var(--mut);fo
 .up{color:var(--ok)}.down{color:var(--bad)}.item{padding:8px 0;border-bottom:1px solid var(--line)}.item:last-child{border:0}
 pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var(--mut)}
 #qr{width:170px;background:#fff;padding:8px;border-radius:12px}
+@media(max-width:600px){main{padding:12px;grid-template-columns:1fr}header{padding:12px;gap:10px;flex-wrap:wrap}.card{padding:14px}.row{flex-wrap:wrap}.row>*{min-width:0}}
 </style></head><body>
 <header><img src="/logo.svg" width="34" height="34" alt=""><h1>SwipeReel</h1><span id="phase" class="mut"></span>
 <b id="onl" style="margin-left:auto;font-size:13px;color:var(--bad)">OFF</b><label class="sw" style="margin-left:8px"><input type="checkbox" id="on"><span></span></label></header>
@@ -39,6 +40,14 @@ pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var
  <p class="mut">Meglio foto frontali, ben illuminate, con il viso grande. Più foto = più varietà (ne usa una a caso per video).</p>
  <label class="btn">+ Aggiungi foto<input type="file" id="file" accept="image/*" multiple hidden></label></section>
 
+<section class="card"><h2>👥 Persone secondarie (opzionali)</h2>
+ <p class="mut" style="margin-top:0">Cane, amici o altri partecipanti: l'agente può metterli in alcuni video o foto quando servono, ma non devono apparire per forza e il protagonista resti tu.</p>
+ <label>Nome (es. «il cane», «Marco»)</label><input type="text" id="chName" placeholder="il cane">
+ <label>Descrizione (aspetto, cosa fa)</label><textarea id="chDesc" placeholder="un golden retriever marrone, simpatico, con la lingua fuori"></textarea>
+ <label class="btn" style="margin-top:8px">📎 Foto (facoltativa)<input type="file" id="chPhoto" accept="image/*" hidden></label>
+ <div class="row" style="margin-top:8px"><button id="chAdd">Aggiungi persona secondaria</button></div>
+ <div id="charList" style="margin-top:10px"></div></section>
+
 <section class="card"><h2>📱 Collega il telefono</h2><div class="row" style="align-items:center"><img id="qr" alt="QR">
  <div><div class="mut">Nell'app Android inserisci:</div><div id="pair" style="margin-top:8px"></div>
  <p class="mut" style="font-size:13px">Telefono e PC sulla stessa Wi-Fi (o Tailscale). Il QR si apre con la fotocamera.</p></div></div></section>
@@ -46,14 +55,23 @@ pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var
 <section class="card"><h2>💡 Proponi un video all'AI</h2>
  <textarea id="prop" placeholder="Es: io che faccio il balletto del momento in cucina. Puoi incollare anche un link TikTok."></textarea>
  <div class="row" style="margin-top:8px;align-items:center"><label class="btn ghost" style="margin:0;text-align:center;background:var(--line)">📎 Allega un video da modificare<input type="file" id="propVid" accept="video/*" hidden></label><button id="propGo">Invia</button></div>
- <p class="mut" id="propVidName" style="margin:6px 0 0;font-size:13px">Per far editare un video: allegalo e scrivi cosa cambiare (taglia, titolo, dissolvenze, velocità, voce, nuovo stile...). Se scrivi "edita" senza allegare nulla, uso l'ultimo video che hai salvato.</p>
+ <p class="mut" id="propVidName" style="margin:6px 0 0;font-size:13px">Se vuoi modificare un video: allegalo e scrivi cosa cambiare. Se scrivi "edita" senza allegare nulla, uso l'ultimo preferito. Puoi anche scrivere un'indicazione generale («voglio più video con canzoni phonk», «usa canzoni di natale», «video più lunghi»): l'agente la applica a tutti i video futuri. Per la musica chiedi una canzone vera: «con LUNATIC slowed», «con Jingle Bell Rock».</p>
  <div id="props" style="margin-top:10px"></div></section>
 
 <section class="card"><h2>🔥 Balletti e musiche virali</h2>
  <label>Trend scelti da te (uno per riga: balletto, suono, formato)</label><textarea id="trM"></textarea>
  <label>Ricerca web automatica (opzionale): indirizzo SearXNG tuo</label><input type="text" id="srch" placeholder="http://127.0.0.1:8888">
  <div class="row" style="margin-top:8px"><button id="trSave">Salva</button><button class="ghost" id="trRef">Aggiorna ora</button></div>
- <label>Trend trovati dalla ricerca</label><pre id="trA" class="mut">(nessuna ricerca attiva)</pre></section>
+ <label>Trend trovati dalla ricerca</label><pre id="trA" class="mut">(nessuna ricerca attiva)</pre>
+ <label>Canzoni di tendenza trovate (classifiche Spotify + tracklist virali)</label><pre id="trS" class="mut">(nessuna classifica ancora scaricata)</pre></section>
+
+<section class="card"><h2>🎵 Canzoni vere per i video</h2>
+ <p class="mut" style="margin-top:0">Canzoni reali (phonk, funk, slowed, natale...) che l'agente può mettere al posto dell'audio generato. Si aggiungono da file o cercandole su YouTube.</p>
+ <label>Cerca e scarica (nome + artista, es. «LUNATIC Slowed»)</label>
+ <div class="row"><input type="text" id="musQ" placeholder="LUNATIC Slowed CASAP"><button id="musGo">Aggiungi</button></div>
+ <div class="row" style="margin-top:8px"><label class="btn" style="margin:0;text-align:center;flex:1">📎 Carica file audio<input type="file" id="musFile" accept="audio/*,.mp3,.m4a,.wav,.ogg,.opus,.aac,.flac" multiple hidden></label></div>
+ <label>In libreria (<span id="musN">0</span>)</label>
+ <div id="musList"></div></section>
 
 <section class="card"><h2>⚙️ Impostazioni</h2>
  <label>Indicazioni per l'agente (temi preferiti, cose da evitare)</label><textarea id="notes"></textarea>
@@ -69,6 +87,11 @@ pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var
 </main>
 <script>
 const $=id=>document.getElementById(id);
+const TOK=new URLSearchParams(location.search).get('t')||localStorage.getItem('sr_tok')||'';
+if(TOK)localStorage.setItem('sr_tok',TOK);
+const _f=window.fetch.bind(window);
+window.fetch=(u,o={})=>{const h=new Headers(o.headers||{});if(TOK)h.set('X-Token',TOK);return _f(u,{...o,headers:h})};
+const au=u=>TOK?u+(u.includes('?')?'&':'?')+'t='+encodeURIComponent(TOK):u;
 const api=(p,o)=>fetch('/api'+p,o).then(r=>r.json());
 const post=(p,b)=>api(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
 const NAMES={spento:'Agente spento',idea:'Qwen sta inventando la gag',video:'LTX sta generando il video',coda_piena:'In pausa: coda piena',serve_foto:'Carica una tua foto per iniziare',disco_pieno:'In pausa: disco quasi pieno',errore:'Errore, riprovo'};
@@ -81,16 +104,39 @@ async function refresh(){
  $('profile').textContent=s.profile||'Servono almeno 6 voti: poi l\'agente scrive qui i tuoi gusti.';
  $('log').textContent=s.log.map(l=>new Date(l.t*1000).toLocaleTimeString()+'  '+l.msg).join('\n');
 }
-async function faces(){const f=await api('/faces');$('faces').innerHTML=f.map(n=>`<div><img src="/api/faces/${n}"><button onclick="delFace('${n}')">×</button></div>`).join('')||'<span class="mut">Nessuna foto</span>'}
+async function faces(){const f=await api('/faces');$('faces').innerHTML=f.map(n=>`<div><img src="${au('/api/faces/'+n)}"><button onclick="delFace('${n}')">×</button></div>`).join('')||'<span class="mut">Nessuna foto</span>'}
 async function delFace(n){await fetch('/api/faces/'+n,{method:'DELETE'});faces()}
+async function chars(){const c=await api('/characters');const box=$('charList');box.innerHTML='';
+ if(!c.length){box.innerHTML='<span class="mut">Nessuna persona secondaria.</span>';return}
+ for(const x of c){const d=document.createElement('div');d.className='item';
+  if(x.has_photo){const im=document.createElement('img');im.src=au('/api/characters/'+x.id+'/photo');im.style.cssText='width:44px;height:44px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:6px';d.appendChild(im)}
+  const b=document.createElement('b');b.textContent=x.name;d.appendChild(b);
+  const s=document.createElement('span');s.className='mut';s.textContent=' — '+(x.description||'');d.appendChild(s);
+  const a=document.createElement('a');a.href='#';a.textContent=' elimina';
+  a.onclick=async e=>{e.preventDefault();if(confirm('Eliminare «'+x.name+'»?')){await fetch('/api/characters/'+x.id,{method:'DELETE'});chars()}};
+  d.appendChild(a);box.appendChild(d)}}
+$('chAdd').onclick=async()=>{const n=$('chName').value.trim();if(!n){alert('Scrivi il nome');return}
+ const fd=new FormData();fd.append('name',n);fd.append('description',$('chDesc').value.trim());const f=$('chPhoto').files[0];if(f)fd.append('photo',f);
+ const r=await fetch('/api/characters',{method:'POST',body:fd});if(!r.ok){const j=await r.json().catch(()=>({}));alert('Errore: '+(j.detail||r.status));return}
+ $('chName').value='';$('chDesc').value='';$('chPhoto').value='';chars()};
 $('file').onchange=async e=>{for(const f of e.target.files){const fd=new FormData();fd.append('file',f);await fetch('/api/faces',{method:'POST',body:fd})}faces();refresh()};
 $('on').onchange=async e=>{await post('/enabled',{enabled:e.target.checked});refresh()};
 async function loadCfg(){const c=await api('/config');for(const k of ['notes','seconds','max_queue','width','height'])$(k).value=c[k];$('trM').value=c.trends_manual;$('srch').value=c.search_url}
 $('save').onclick=async()=>{await post('/config',{notes:$('notes').value,seconds:+$('seconds').value,max_queue:+$('max_queue').value,width:+$('width').value,height:+$('height').value});loadCfg()};
 $('trSave').onclick=async()=>{await post('/config',{trends_manual:$('trM').value,search_url:$('srch').value});trends()};
 $('trRef').onclick=async()=>{const r=await fetch('/api/trends/refresh',{method:'POST'});if(!r.ok)alert('Prima inserisci l\'indirizzo SearXNG e salva.');else setTimeout(trends,15000)};
-async function trends(){const t=await api('/trends');$('trA').textContent=t.auto||'(nessuna ricerca attiva)'}
-async function pair(){const p=await api('/pair');$('qr').src='/api/qr.png?'+Date.now();
+async function trends(){const t=await api('/trends');$('trA').textContent=t.auto||'(nessun riassunto ancora)';$('trS').textContent=t.songs||'(nessuna classifica ancora scaricata)'}
+async function music(){const m=await api('/music');$('musN').textContent=m.tracks.length+'/'+m.max;const box=$('musList');box.innerHTML='';
+ if(!m.tracks.length){box.innerHTML='<span class="mut">Nessuna canzone: l\'agente userà l\'audio generato dal modello.</span>';return}
+ for(const n of m.tracks){const d=document.createElement('div');d.className='item';d.textContent='🎵 '+n+' ';
+  const a=document.createElement('a');a.href='#';a.textContent='elimina';
+  a.onclick=async e=>{e.preventDefault();if(confirm('Eliminare «'+n+'» dalla libreria?')){await fetch('/api/music/'+encodeURIComponent(n),{method:'DELETE'});music()}};
+  d.appendChild(a);box.appendChild(d)}}
+$('musGo').onclick=async()=>{const q=$('musQ').value.trim();if(!q)return;$('musGo').disabled=true;$('musGo').textContent='Scarico...';
+ try{const r=await fetch('/api/music/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query:q})});const j=await r.json().catch(()=>({}));if(!r.ok)alert('Non aggiunta: '+(j.detail||r.status));else $('musQ').value=''}finally{$('musGo').disabled=false;$('musGo').textContent='Aggiungi';music()}};
+$('musFile').onchange=async e=>{const fd=new FormData();for(const f of e.target.files)fd.append('files',f);e.target.value='';
+ const r=await fetch('/api/music',{method:'POST',body:fd});if(!r.ok){const j=await r.json().catch(()=>({}));alert('Errore: '+(j.detail||r.status))}music()};
+async function pair(){const p=await api('/pair');$('qr').src=au('/api/qr.png?'+Date.now());
  $('pair').innerHTML=p.ips.map(i=>`<div><b>${i.ip}:${p.port}</b> <span class="mut">${i.iface}</span></div>`).join('')+`<div style="margin-top:6px">Codice: <b style="font-size:20px">${p.token}</b></div>`}
 async function props(){const p=await api('/proposals');$('props').innerHTML=p.slice(0,6).map(x=>`<div class="item">${x.text.replace(/</g,'&lt;')} <span class="pill">${{pending:'in attesa',done:'fatto',failed:'fallito'}[x.status]}</span>${x.status==='pending'?` <a href="#" onclick="delProp(${x.id});return false">annulla</a>`:''}</div>`).join('')}
 async function delProp(id){await fetch('/api/proposals/'+id,{method:'DELETE'});props()}
@@ -99,6 +145,6 @@ $('propGo').onclick=async()=>{const t=$('prop').value.trim(),v=$('propVid').file
 async function hist(){const h=await api('/history');$('hist').innerHTML=h.map(v=>`<div class="item"><b class="${v.status==='liked'?'up':'down'}">${v.status==='liked'?'👍':'👎'}</b> ${v.title} <span class="mut">— ${v.description}</span><br>${v.reason_tags.map(t=>`<span class="pill">${t}</span>`).join('')}${v.reason_text?`<span class="mut"> “${v.reason_text.replace(/</g,'&lt;')}”</span>`:''}</div>`).join('')||'<span class="mut">Ancora nessun voto.</span>'}
 async function reps(){const r=await api('/reports');$('reps').innerHTML=r.map(x=>`<div class="item"><span class="pill">${x.status==='open'?'aperta':'risolta'}</span> ${(x.text||'(solo video segnalato)').replace(/</g,'&lt;')}${x.video_title?` <span class="mut">— video «${x.video_title.replace(/</g,'&lt;')}» tolto</span>`:''}${x.status==='open'?` <a href="#" onclick="fixRep(${x.id});return false">segna risolta</a>`:''}</div>`).join('')||'<span class="mut">Nessuna segnalazione.</span>'}
 async function fixRep(id){await fetch('/api/reports/'+id+'/fixed',{method:'POST'});reps()}
-faces();loadCfg();pair();props();trends();hist();reps();refresh();
+faces();chars();loadCfg();pair();props();trends();music();hist();reps();refresh();
 setInterval(refresh,3000);setInterval(()=>{props();hist();reps()},15000);
 </script></body></html>

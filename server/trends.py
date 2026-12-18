@@ -1,13 +1,20 @@
-"""Tendenze per l'agente (balletti, suoni virali, formati verticali), solo da fonti lecite:
+"""Tendenze per l'agente (balletti, suoni virali, canzoni phonk/funk/natalizie), solo da fonti lecite:
   1. trend scritti a mano dall'utente (pannello PC);
   2. link TikTok incollati dall'utente nelle proposte: yt-dlp legge SOLO i metadati pubblici (titolo, hashtag, nome del suono);
-  3. ricerca web opzionale tramite una TUA istanza SearXNG (cfg['search_url']), riassunta da Qwen in elenco di trend.
+  3. ricerca web opzionale tramite una TUA istanza SearXNG (cfg['search_url']);
+  4. sempre: classifiche pubbliche Spotify (kworb.net) e tracklist dei mix viral su YouTube (metadati yt-dlp),
+     cosi' l'agente conosce i titoli veri delle canzoni di moda (phonk, funk, slowed, natale...).
 Nessuno scraping delle API interne di TikTok."""
-import json, re, subprocess, time, urllib.parse, urllib.request
+import datetime, html, json, re, subprocess, time, urllib.parse, urllib.request
 
 REFRESH_EVERY = 6 * 3600
-QUERIES = ["viral tiktok dance trend this week", "tiktok trending sounds songs this week",
+QUERIES = ["viral tiktok dance trend this week", "tiktok trending songs sounds this week",
            "tiktok viral challenge trend vertical video", "balli virali tiktok del momento"]
+SONG_QUERIES = ["viral tiktok phonk funk songs playlist tracklist", "tiktok viral songs this week tracklist playlist",
+                "brazilian phonk funk viral tiktok tracklist"]
+SEASON_QUERIES = {11: ["christmas songs viral tiktok playlist tracklist"],
+                  12: ["christmas songs viral tiktok playlist tracklist", "jingle bell rock tiktok trend"]}
+KWORD = re.compile(r"^\s*(?:(?:\d{1,2}:)?\d{1,2}:\d{2}|[-•*]\s|\d{1,2}[.)]\s)\s*(.{3,100}?)\s*$")
 
 
 def tiktok_reference(url):
@@ -38,30 +45,96 @@ def _searx(base, q):
     return [f"{x.get('title', '')}: {x.get('content', '')}"[:300] for x in res[:6]]
 
 
+def _kworb(country, label, n=15):
+    """Classifica Spotify del giorno (pagina pubblica kworb.net). Ritorna righe 'Spotify Global #1: Artista - Titolo'."""
+    url = f"https://kworb.net/spotify/country/{country}.html"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=20) as r:
+        page = r.read().decode("utf-8", "ignore")
+    out = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)[1:n + 1]:
+        cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
+        if len(cells) >= 3 and cells[0].isdigit() and cells[2]:
+            out.append(f"Spotify {label} #{cells[0]}: {cells[2]}")
+    return out
+
+
+def _yt_songs(q, n=3):
+    """Tracklist pubblica (titoli) dai primi video YouTube per una ricerca musicale di tendenza."""
+    cmd = ["yt-dlp", "--skip-download", "--no-warnings", "--no-playlist", "--print", "%(title)s :: %(description)s",
+           f"ytsearch{n}:{q}"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    songs, seen = [], set()
+    for line in r.stdout.splitlines():
+        if " :: " in line:                                # prima riga di ogni video: titolo :: inizio descrizione
+            line = line.split(" :: ", 1)[1]
+        m = KWORD.match(line)
+        if not m:
+            continue
+        t = re.sub(r"\s*\(\d{1,2}:\d{2}\)\s*$", "", m.group(1)).strip(" –-•*|")
+        if 3 < len(t) < 90 and "/" not in t and "http" not in t and t.lower() not in seen:
+            seen.add(t.lower())
+            songs.append(t)
+    return songs[:10]
+
+
+def collect_songs():
+    """Titoli veri di canzoni di tendenza: classifica Spotify + tracklist dei mix phonk/funk/natalizi su YouTube."""
+    rows = []
+    for country, label in (("global_daily", "Global"), ("it_daily", "Italia")):
+        try:
+            rows += _kworb(country, label)
+        except Exception:
+            pass
+    qs = list(SONG_QUERIES) + SEASON_QUERIES.get(datetime.date.today().month, [])
+    for q in qs:
+        try:
+            rows += _yt_songs(q)
+        except Exception:
+            pass
+    seen, out = set(), []
+    for t in rows:
+        k = t.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(t)
+    return out
+
+
 def refresh(store, force=False):
-    """Se c'e' una ricerca configurata, ogni 6 ore chiede a Qwen di estrarre i trend dai risultati."""
+    """Ogni 6 ore aggiorna i trend: fonti web (SearXNG se configurato + classifiche/tracklist musicali sempre)."""
     base = store.cfg.get("search_url", "").strip()
-    if not base:
-        return
     if not force and time.time() - float(store.kv_get("trends_at", "0")) < REFRESH_EVERY:
         return
     import agent                                   # import tardivo: agent importa questo modulo
     snippets = []
-    for q in QUERIES:
-        try:
-            snippets += _searx(base, q)
-        except Exception as e:
-            store.log(f"Ricerca trend fallita ({q}): {e}")
-    if not snippets:
+    if base:
+        for q in QUERIES:
+            try:
+                snippets += _searx(base, q)
+            except Exception as e:
+                store.log(f"Ricerca trend fallita ({q}): {e}")
+    songs = collect_songs()
+    if not base and not songs:
+        store.kv_set("trends_at", str(time.time()))
         return
-    msg = ("Web search snippets about what is trending on TikTok right now:\n" + "\n".join("- " + s for s in snippets[:24]) +
-           "\n\nExtract up to 8 CONCRETE vertical-video trends (dances, challenges, formats, sound styles). "
-           "One line each: 'name - what people do (moves/visual) - music style and tempo'. "
-           "Do not name copyrighted lyrics. Only trends actually supported by the snippets. Output only the list.")
-    text = agent._chat(store.cfg, [{"role": "user", "content": msg}], 0.3, 500)
-    store.kv_set("trends_auto", text)
+    store.kv_set("trends_songs", "\n".join("- " + s for s in songs[:40]))
+    today = datetime.date.today().strftime("%d/%m/%Y")
+    msg = (f"Today is {today}. Web snippets about what is trending on TikTok right now:\n"
+           + ("\n".join("- " + s for s in snippets[:24]) if snippets else "(no web search configured)") +
+           "\n\nREAL SONG CHARTS AND VIRAL TRACKLISTS FROM THE WEB (use these exact titles, do not invent songs):\n" +
+           "\n".join("- " + s for s in songs[:45]) +
+           "\n\nExtract up to 10 CONCRETE vertical-video trends for right now. PRIORITIZE REAL SONGS: phonk, Brazilian funk, "
+           "slowed/sped-up versions, Christmas songs in season, current hits. Write each song as one line: "
+           "'SONG: Artist - Title (version) - genre - tempo in bpm if known - one short sentence IN ITALIAN on how it is used'. "
+           "Then up to 4 dances/challenges/formats as: 'TREND: name - what people do (moves/visual) - music style and tempo'. "
+           "Only use songs/trends actually supported by the sources; never invent titles or lyrics. Output only the lines.")
+    try:
+        text = agent._chat(store.cfg, [{"role": "user", "content": msg}], 0.3, 700)
+        store.kv_set("trends_auto", text)
+        store.log("Trend aggiornati (classifiche + tracklist + ricerca web)")
+    except Exception as e:
+        store.log(f"Riassunto trend con Qwen fallito: {e}")
     store.kv_set("trends_at", str(time.time()))
-    store.log("Trend aggiornati dalla ricerca web")
 
 
 def current(store):
