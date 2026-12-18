@@ -120,6 +120,8 @@ class Worker(threading.Thread):
             s.finish_proposal(prop["id"], status="failed")
             raise RuntimeError("Il video da modificare non esiste piu'")
         if prop and not prop.get("source"):                  # richiesta di un video preciso oppure indicazione generale?
+            if prop.get("type") == "photo":
+                return self.make_photo(prop)            # proposta esplicita per una foto
             try:
                 verdict = agent.classify_proposal(s, prop["text"])
             except Exception as e:

@@ -465,8 +465,9 @@ def proposals():
 
 @app.post("/api/proposals")
 def add_proposal(text: str = Form(""), audio: UploadFile = File(None), video: UploadFile = File(None),
-                 source_id: int = Form(0)):
+                 source_id: int = Form(0), type: str = Form("video")):
     """Una tua idea per l'AI: testo e/o vocale (trascritto), anche con un link TikTok da cui leggere i metadati pubblici.
+    type: "video" (default) o "photo" per chiedere una foto invece di un video.
     Se alleghi un video (o indichi un tuo video con source_id) l'AI lo MODIFICA invece di crearne uno nuovo."""
     text = text.strip()
     source = ""
@@ -499,9 +500,9 @@ def add_proposal(text: str = Form(""), audio: UploadFile = File(None), video: Up
     m = re.search(r"https?://\S*tiktok\.com\S*", text)
     if m:
         ref = trends.tiktok_reference(m.group(0))
-    pid = store.add_proposal(text[:800] or "Montaggio automatico", ref, source)
-    store.log(f"Proposta #{pid}{' (montaggio)' if source else ''}: {text[:80]}")
-    return {"id": pid, "text": text, "reference": ref, "edit": bool(source)}
+    pid = store.add_proposal(text[:800] or "Montaggio automatico", ref, source, type)
+    store.log(f"Proposta #{pid}{' (montaggio)' if source else ''} [{type}]: {text[:80]}")
+    return {"id": pid, "text": text, "reference": ref, "edit": bool(source), "type": type}
 
 
 @app.delete("/api/proposals/{pid}")

@@ -43,7 +43,7 @@ class Store:
               clip1 TEXT, clip2 TEXT, status TEXT DEFAULT 'pending', file TEXT, voted REAL);
             CREATE TABLE IF NOT EXISTS proposals(
               id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, text TEXT, reference TEXT,
-              status TEXT DEFAULT 'pending', video_id INTEGER);
+              status TEXT DEFAULT 'pending', video_id INTEGER, type TEXT DEFAULT 'video');
             CREATE TABLE IF NOT EXISTS reports(
               id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, text TEXT, video_id INTEGER,
               video_title TEXT, info TEXT, status TEXT DEFAULT 'open');
@@ -269,11 +269,12 @@ class Store:
             return dict(r)
 
     # --- proposte dell'utente (hanno la precedenza sulle idee dell'agente) ---------------------
-    def add_proposal(self, text, reference="", source=""):
-        """source = percorso di un video da MODIFICARE (montaggio); vuoto = video nuovo."""
+    def add_proposal(self, text, reference="", source="", type="video"):
+        """source = percorso di un video da MODIFICARE (montaggio); vuoto = video nuovo.
+        type = 'video' o 'photo'."""
         with self.lock:
-            cur = self.db.execute("INSERT INTO proposals(created,text,reference,source) VALUES(?,?,?,?)",
-                                  (time.time(), text, reference, source))
+            cur = self.db.execute("INSERT INTO proposals(created,text,reference,source,type) VALUES(?,?,?,?,?)",
+                                  (time.time(), text, reference, source, type))
             self.db.commit()
             return cur.lastrowid
 

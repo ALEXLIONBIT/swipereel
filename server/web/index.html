@@ -52,8 +52,13 @@ pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var
  <div><div class="mut">Nell'app Android inserisci:</div><div id="pair" style="margin-top:8px"></div>
  <p class="mut" style="font-size:13px">Telefono e PC sulla stessa Wi-Fi (o Tailscale). Il QR si apre con la fotocamera.</p></div></div></section>
 
-<section class="card"><h2>💡 Proponi un video all'AI</h2>
+<section class="card"><h2>💡 Proponi</h2>
  <textarea id="prop" placeholder="Es: io che faccio il balletto del momento in cucina. Puoi incollare anche un link TikTok."></textarea>
+ <label>Tipo</label>
+ <div class="row" style="margin-bottom:8px">
+   <label><input type="radio" name="propType" value="video" checked> 🎬 Video</label>
+   <label><input type="radio" name="propType" value="photo"> 🖼️ Foto</label>
+ </div>
  <div class="row" style="margin-top:8px;align-items:center"><label class="btn ghost" style="margin:0;text-align:center;background:var(--line)">📎 Allega un video da modificare<input type="file" id="propVid" accept="video/*" hidden></label><button id="propGo">Invia</button></div>
  <p class="mut" id="propVidName" style="margin:6px 0 0;font-size:13px">Se vuoi modificare un video: allegalo e scrivi cosa cambiare. Se scrivi "edita" senza allegare nulla, uso l'ultimo preferito. Puoi anche scrivere un'indicazione generale («voglio più video con canzoni phonk», «usa canzoni di natale», «video più lunghi»): l'agente la applica a tutti i video futuri. Per la musica chiedi una canzone vera: «con LUNATIC slowed», «con Jingle Bell Rock».</p>
  <div id="props" style="margin-top:10px"></div></section>
@@ -141,7 +146,7 @@ async function pair(){const p=await api('/pair');$('qr').src=au('/api/qr.png?'+D
 async function props(){const p=await api('/proposals');$('props').innerHTML=p.slice(0,6).map(x=>`<div class="item">${x.text.replace(/</g,'&lt;')} <span class="pill">${{pending:'in attesa',done:'fatto',failed:'fallito'}[x.status]}</span>${x.status==='pending'?` <a href="#" onclick="delProp(${x.id});return false">annulla</a>`:''}</div>`).join('')}
 async function delProp(id){await fetch('/api/proposals/'+id,{method:'DELETE'});props()}
 $('propVid').onchange=e=>{$('propVidName').textContent=e.target.files[0]?'Allegato: '+e.target.files[0].name:''};
-$('propGo').onclick=async()=>{const t=$('prop').value.trim(),v=$('propVid').files[0];if(!t&&!v)return;const fd=new FormData();fd.append('text',t);if(v)fd.append('video',v);$('propGo').disabled=true;const r=await fetch('/api/proposals',{method:'POST',body:fd});$('propGo').disabled=false;if(!r.ok)alert('Proposta non inviata');$('prop').value='';$('propVid').value='';$('propVidName').textContent='';props()};
+$('propGo').onclick=async()=>{const t=$('prop').value.trim(),v=$('propVid').files[0],type=document.querySelector('input[name="propType"]:checked').value;if(!t&&!v)return;const fd=new FormData();fd.append('text',t);fd.append('type',type);if(v)fd.append('video',v);$('propGo').disabled=true;const r=await fetch('/api/proposals',{method:'POST',body:fd});$('propGo').disabled=false;if(!r.ok)alert('Proposta non inviata');$('prop').value='';$('propVid').value='';$('propVidName').textContent='';props()};
 async function hist(){const h=await api('/history');$('hist').innerHTML=h.map(v=>`<div class="item"><b class="${v.status==='liked'?'up':'down'}">${v.status==='liked'?'👍':'👎'}</b> ${v.title} <span class="mut">— ${v.description}</span><br>${v.reason_tags.map(t=>`<span class="pill">${t}</span>`).join('')}${v.reason_text?`<span class="mut"> “${v.reason_text.replace(/</g,'&lt;')}”</span>`:''}</div>`).join('')||'<span class="mut">Ancora nessun voto.</span>'}
 async function reps(){const r=await api('/reports');$('reps').innerHTML=r.map(x=>`<div class="item"><span class="pill">${x.status==='open'?'aperta':'risolta'}</span> ${(x.text||'(solo video segnalato)').replace(/</g,'&lt;')}${x.video_title?` <span class="mut">— video «${x.video_title.replace(/</g,'&lt;')}» tolto</span>`:''}${x.status==='open'?` <a href="#" onclick="fixRep(${x.id});return false">segna risolta</a>`:''}</div>`).join('')||'<span class="mut">Nessuna segnalazione.</span>'}
 async function fixRep(id){await fetch('/api/reports/'+id+'/fixed',{method:'POST'});reps()}
