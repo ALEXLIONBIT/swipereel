@@ -1,5 +1,5 @@
 """Il ciclo che non si ferma mai: idea (Qwen) -> video (LTX) -> coda da giudicare. Si comanda con cfg['enabled']."""
-import contextlib, glob, json, os, random, re, shutil, signal, subprocess, textwrap, threading, time, urllib.request
+import contextlib, glob, json, mimetypes, os, random, re, shutil, signal, subprocess, textwrap, threading, time, urllib.request
 
 import agent
 import music
@@ -506,10 +506,19 @@ class Worker(threading.Thread):
         d = json.loads(r.stdout)
         return float(d["format"]["duration"]), any(x.get("codec_type") == "audio" for x in d["streams"])
 
+    def is_image(self, path):
+        """Controlla se il file è un'immagine (per proposte di montaggio con foto)."""
+        mime, _ = mimetypes.guess_type(path)
+        return mime is not None and mime.startswith("image/")
+
     def edit_proposal(self, prop):
         s = self.store
         try:
-            dur, has_audio = self.probe(prop["source"])
+            src = prop["source"]
+            if self.is_image(src):
+                dur, has_audio = 5.0, False   # immagine: durata fittizia per piano, niente audio
+            else:
+                dur, has_audio = self.probe(src)
             self.set("idea", "Qwen pianifica il montaggio...")
             plan = agent.make_edit_plan(s, prop, dur)
             s.log(f"Montaggio: {plan['title']} ({'ri-rendering AI' if plan['restyle_prompt'] else 'solo montaggio'})")
@@ -532,11 +541,21 @@ class Worker(threading.Thread):
         tmp = os.path.join(VIDEOS, f"tmp_{ts}")
         os.makedirs(tmp, exist_ok=True)
         try:
-            dur = max(1.0, plan["trim_end"] - plan["trim_start"])
-            self.set("video", "Taglio il video...", 5)
-            trimmed = os.path.join(tmp, "trim.mp4")      # ricodifica quasi senza perdite: taglio preciso
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{plan['trim_start']:.2f}", "-t", f"{dur:.2f}", "-i", src,
-                            "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", trimmed], check=True)
+            is_img = self.is_image(src)
+            if is_img:
+                base_dur = max(1.0, plan["trim_end"])
+                trimmed = os.path.join(tmp, "base.mp4")
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", src,
+                                "-t", f"{base_dur:.2f}", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p",
+                                "-vf", "scale=576:1024:force_original_aspect_ratio=decrease,pad=576:1024:(ow-iw)/2:(oh-ih)/2",
+                                "-c:a", "aac", "-b:a", "128k", trimmed], check=True)
+                dur = base_dur
+            else:
+                dur = max(1.0, plan["trim_end"] - plan["trim_start"])
+                self.set("video", "Taglio il video...", 5)
+                trimmed = os.path.join(tmp, "trim.mp4")
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{plan['trim_start']:.2f}", "-t", f"{dur:.2f}", "-i", src,
+                                "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", trimmed], check=True)
             if plan["restyle_prompt"]:                   # ri-disegna il video con LTX seguendo il movimento originale
                 landscape = False
                 try:

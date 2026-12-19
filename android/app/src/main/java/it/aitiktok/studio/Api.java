@@ -103,11 +103,12 @@ final class Api {
         return finish(c);
     }
 
-    /** multipart/form-data: campi di testo + fino a due file (audio, video). I file possono essere null. */
-    static String postMultipart(String path, Map<String, String> fields, String f1Name, File f1, String f2Name, File f2)
+    /** multipart/form-data: campi di testo + fino a tre file (audio, video, image). I file possono essere null. */
+    static String postMultipart(String path, Map<String, String> fields, String f1Name, File f1, String f2Name, File f2,
+                                String f3Name, File f3)
             throws IOException {
         String bd = "----aitiktok" + System.nanoTime();
-        HttpURLConnection c = open(path, "POST", 600000);   // la trascrizione del vocale puo' richiedere un po'
+        HttpURLConnection c = open(path, "POST", 600000);
         c.setDoOutput(true);
         c.setChunkedStreamingMode(65536);
         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + bd);
@@ -119,9 +120,16 @@ final class Api {
             }
             writeFile(o, bd, f1Name, f1, "audio/mp4");
             writeFile(o, bd, f2Name, f2, "video/mp4");
+            writeFile(o, bd, f3Name, f3, "image/jpeg");
             o.write(("--" + bd + "--\r\n").getBytes());
         }
         return finish(c);
+    }
+
+    /** multipart/form-data: campi di testo + fino a due file (audio, video). I file possono essere null. */
+    static String postMultipart(String path, Map<String, String> fields, String f1Name, File f1, String f2Name, File f2)
+            throws IOException {
+        return postMultipart(path, fields, f1Name, f1, f2Name, f2, "", null);
     }
 
     private static void writeFile(OutputStream o, String bd, String name, File f, String mime) throws IOException {

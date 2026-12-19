@@ -116,6 +116,7 @@ public class MainActivity extends Activity {
 
     // proposta
     File attachedVideo;
+    File attachedImage;
     int attachSourceId;
     TextView attachBtn;
 
@@ -1226,12 +1227,13 @@ public class MainActivity extends Activity {
     void showProposal(int sourceId, String sourceTitle) {
         dismissReason(true);
         attachedVideo = null;
+        attachedImage = null;
         attachSourceId = sourceId;
         LinearLayout l = vbox();
         l.setPadding(dp(20), dp(8), dp(20), dp(8));
         String info = sourceId > 0
                 ? "✏️ Montaggio del video «" + sourceTitle + "». Scrivi o racconta cosa vuoi cambiare."
-                : "Scrivi o racconta il video che vuoi. Per far MODIFICARE un video, allegalo e scrivi cosa cambiare "
+                : "Scrivi o racconta il video che vuoi. Per far MODIFICARE un video/immagine, allegalo e scrivi cosa cambiare "
                 + "(es. «edita: taglia l'inizio, aggiungi titolo e dissolvenze»). Puoi anche incollare un link TikTok come ispirazione.";
         l.addView(text(info, 13, MUT, false));
         EditText in = field("La tua idea...");
@@ -1244,32 +1246,35 @@ public class MainActivity extends Activity {
         mic.setOnClickListener(v -> toggleMic(mic));
         row.addView(mic, new LinearLayout.LayoutParams(0, -2, 1f));
         if (sourceId <= 0) {
-            attachBtn = button("📎 Allega video", LINE);
+            attachBtn = button("📎 Allega video/foto", LINE);
             attachBtn.setOnClickListener(v -> {
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                i.setType("video/*");
+                i.setType("*/*");
+                i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"video/*", "image/*"});
                 startActivityForResult(i, REQ_VIDEO);
             });
             row.addView(attachBtn, new LinearLayout.LayoutParams(0, -2, 1f));
         }
         l.addView(row);
-        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("💡 Proponi un video").setView(l)
+        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("💡 Proponi").setView(l)
                 .setPositiveButton("Invia", null).setNegativeButton("Annulla", (d, w) -> cancelRec()).create();
         dlg.show();
         Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
         ok.setOnClickListener(v -> {
             String text = in.getText().toString().trim();
             File audio = takeRec();
-            if (text.isEmpty() && audio == null && attachedVideo == null && attachSourceId <= 0) { toast("Scrivi o racconta qualcosa"); return; }
+            if (text.isEmpty() && audio == null && attachedVideo == null && attachedImage == null && attachSourceId <= 0) { toast("Scrivi o racconta qualcosa"); return; }
             ok.setEnabled(false);
             ok.setText("Invio...");
             Map<String, String> f = new HashMap<>();
             f.put("text", text);
             f.put("source_id", String.valueOf(attachSourceId));
             final File vid = attachedVideo;
-            Api.async(() -> Api.postMultipart("/api/proposals", f, "audio", audio, "video", vid), (r, e) -> {
+            final File img = attachedImage;
+            Api.async(() -> Api.postMultipart("/api/proposals", f, "audio", audio, "video", vid, "image", img), (r, e) -> {
                 if (e == null) {
-                    boolean edit = r != null && r.contains("\"edit\":true");
+                    String resp = r != null ? r.toString() : "";
+                    boolean edit = resp.contains("\"edit\":true");
                     toast(edit ? "Montaggio in coda ✓ (accendi l'agente se è spento)" : "Proposta inviata ✓ (accendi l'agente se è spento)");
                     if (audio != null) audio.delete();
                     dlg.dismiss();
@@ -1306,18 +1311,29 @@ public class MainActivity extends Activity {
         }
         if (req != REQ_VIDEO || res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (attachBtn != null) attachBtn.setText("Copio il video...");
+        String mime = getContentResolver().getType(uri);
+        boolean isVideo = mime != null && mime.startsWith("video/");
+        boolean isImage = mime != null && mime.startsWith("image/");
+        if (!isVideo && !isImage) { toast("Tipo file non supportato: " + mime); return; }
+        
+        if (attachBtn != null) attachBtn.setText(isVideo ? "Copio il video..." : "Copio l'immagine...");
         Api.async(() -> {
-            File f = new File(getCacheDir(), "allegato.mp4");
+            String ext = isVideo ? "mp4" : "jpg";
+            File f = new File(getCacheDir(), "allegato." + ext);
             try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(f)) {
                 byte[] b = new byte[65536]; int n;
                 while ((n = in.read(b)) > 0) out.write(b, 0, n);
             }
             return f;
         }, (f, e) -> {
-            if (e != null) { toast("Non riesco a leggere il video"); return; }
-            attachedVideo = f;
-            if (attachBtn != null) { attachBtn.setText("📎 Video allegato ✓"); attachBtn.setBackground(rounded(OK, 12)); }
+            if (e != null) { toast("Non riesco a leggere il file"); return; }
+            if (isVideo) {
+                attachedVideo = f;
+                if (attachBtn != null) { attachBtn.setText("📎 Video allegato ✓"); attachBtn.setBackground(rounded(OK, 12)); }
+            } else {
+                attachedImage = f;
+                if (attachBtn != null) { attachBtn.setText("📎 Foto allegata ✓"); attachBtn.setBackground(rounded(OK, 12)); }
+            }
         });
     }
 

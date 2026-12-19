@@ -466,20 +466,24 @@ def proposals():
 
 @app.post("/api/proposals")
 def add_proposal(text: str = Form(""), audio: UploadFile = File(None), video: UploadFile = File(None),
-                 source_id: int = Form(0), type: str = Form("video")):
+                 image: UploadFile = File(None), source_id: int = Form(0), type: str = Form("video")):
     """Una tua idea per l'AI: testo e/o vocale (trascritto), anche con un link TikTok da cui leggere i metadati pubblici.
     type: "video" (default) o "photo" per chiedere una foto invece di un video.
-    Se alleghi un video (o indichi un tuo video con source_id) l'AI lo MODIFICA invece di crearne uno nuovo."""
+    Se alleghi un video/immagine (o indichi un tuo video con source_id) l'AI lo MODIFICA invece di crearne uno nuovo."""
     text = text.strip()
     source = ""
     if video is not None:
         source = os.path.join(SOURCE_DIR, f"src_{int(time.time())}.mp4")
         with open(source, "wb") as f:
             shutil.copyfileobj(video.file, f)
+    elif image is not None:
+        source = os.path.join(SOURCE_DIR, f"src_{int(time.time())}.jpg")
+        with open(source, "wb") as f:
+            shutil.copyfileobj(image.file, f)
     elif source_id:
         v = store.get(source_id)
         if not v or not v["file"] or not os.path.exists(v["file"]):
-            raise HTTPException(404, "video da modificare non trovato")
+            raise HTTPException(404, "video/immagine da modificare non trovato")
         source = v["file"]
     if audio is not None:
         path = os.path.join(REASON_DIR, f"proposta_{int(time.time())}.m4a")
