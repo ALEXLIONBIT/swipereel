@@ -23,6 +23,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
+import androidx.core.content.FileProvider;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -1039,13 +1040,15 @@ public class MainActivity extends Activity {
         sheet.addView(reasonInput);
         LinearLayout row = hbox();
         row.setPadding(0, dp(8), 0, 0);
-        TextView mic = button("🎤 Vocale", LINE), skip = button("Salta", LINE), send = button("Invia", ACC);
+        TextView mic = button("🎤 Vocale", LINE), skip = button("Salta", LINE), send = button("Invia", ACC), share = button("📤 Condividi", ACC);
         mic.setOnClickListener(v -> toggleMic(mic));
         skip.setOnClickListener(v -> dismissReason(false));
         send.setOnClickListener(v -> { submitReason(); dismissReason(false); });
+        share.setOnClickListener(v -> { dismissReason(false); showShareDialog(t); });
         row.addView(mic, new LinearLayout.LayoutParams(0, -2, 1.4f));
         row.addView(skip, new LinearLayout.LayoutParams(0, -2, 1f));
         row.addView(send, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(share, new LinearLayout.LayoutParams(0, -2, 1f));
         sheet.addView(row);
         root.addView(sheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         sheet.setTranslationY(dp(320));
@@ -1089,6 +1092,67 @@ public class MainActivity extends Activity {
         root.removeView(sheet);
         sheet = null;
         reasonItem = null;
+    }
+
+    /** Dialog per condividere il video su YouTube Shorts / Instagram / TikTok. */
+    void showShareDialog(final Item t) {
+        if (t == null || t.file == null || !t.file.exists()) { toast("File video non disponibile"); return; }
+        
+        LinearLayout box = vbox();
+        box.setPadding(dp(22), dp(16), dp(22), dp(16));
+        box.addView(text("Condividi «" + t.title + "»", 18, Color.WHITE, true));
+        
+        TextView yt = button("📺 YouTube Shorts", ACC);
+        yt.setOnClickListener(v -> shareToPlatform(t, "youtube", "com.google.android.youtube"));
+        box.addView(yt);
+        
+        TextView ig = button("📷 Instagram Reels", ACC);
+        ig.setOnClickListener(v -> shareToPlatform(t, "instagram", "com.instagram.android"));
+        box.addView(ig);
+        
+        TextView tt = button("🎵 TikTok", ACC);
+        tt.setOnClickListener(v -> shareToPlatform(t, "tiktok", "com.zhiliaoapp.musically"));
+        box.addView(tt);
+        
+        TextView generic = button("📤 Altro (sistema)", LINE);
+        generic.setOnClickListener(v -> shareToPlatform(t, "generic", null));
+        box.addView(generic);
+        
+        new AlertDialog.Builder(this, DIALOG).setTitle("Condividi video").setView(box)
+                .setNegativeButton("Annulla", null).show();
+    }
+
+    /** Condivide il video con titolo e descrizione precompilati. */
+    void shareToPlatform(Item t, String platform, String packageName) {
+        File videoFile = t.file;
+        if (videoFile == null || !videoFile.exists()) { toast("File non trovato"); return; }
+        
+        String title = t.title != null ? t.title : "SwipeReel";
+        String desc = t.desc != null ? t.desc : "";
+        String shareText = title + "\n\n" + desc + "\n\n#SwipeReel #Shorts #TikTok #Reels";
+        
+        Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".provider", videoFile);
+        
+        Intent shareIntent = new Intent(Intent.ACTION_SEND);
+        shareIntent.setType("video/mp4");
+        shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+        shareIntent.putExtra(Intent.EXTRA_TEXT, shareText);
+        shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        
+        if (packageName != null) {
+            shareIntent.setPackage(packageName);
+            // Verifica se l'app è installata
+            if (getPackageManager().resolveActivity(shareIntent, 0) == null) {
+                toast("App non installata: " + platform);
+                return;
+            }
+        }
+        
+        try {
+            startActivity(Intent.createChooser(shareIntent, "Condividi su " + platform));
+        } catch (Exception e) {
+            toast("Errore condivisione: " + e.getMessage());
+        }
     }
 
     // ------------------------------------------------------------------ microfono

@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 
 import beat
 import music
+import sfx
 import stt
 import trends
 from store import CHARACTERS, DATA, FACES, LIKED, ROOT, Store
@@ -564,6 +565,47 @@ def music_delete(name: str):
         raise HTTPException(404)
     store.log("🎵 Canzone eliminata: " + os.path.basename(name))
     return {"ok": True, "tracks": music.tracks()}
+
+
+# --- effetti sonori / meme sound (data/sfx) -----------------------------------------------------------
+@app.get("/api/sfx")
+def sfx_list():
+    return {"tracks": sfx.tracks(), "max": sfx.MAX_TRACKS}
+
+
+@app.post("/api/sfx")
+async def sfx_upload(files: list[UploadFile] = File(...)):
+    added = []
+    for f in files:
+        suffix = os.path.splitext(f.filename)[1].lower()
+        if suffix not in sfx.EXTS:
+            continue
+        tmp = os.path.join(sfx.LIB, f".up_{int(time.time() * 1000)}{suffix}")
+        with open(tmp, "wb") as out:
+            shutil.copyfileobj(f.file, out)
+        added.append(sfx.add_file(tmp, f.filename))
+    return {"added": added, "tracks": sfx.tracks()}
+
+
+@app.post("/api/sfx/search")
+def sfx_search(body: dict):
+    query = (body.get("query") or "").strip()
+    if not query:
+        raise HTTPException(400, "query vuota")
+    try:
+        name = sfx.find(query) or sfx.download(query)
+    except Exception as e:
+        raise HTTPException(400, str(e)[-300:])
+    store.log(f"🔊 SFX scaricato: {name}")
+    return {"name": name, "tracks": sfx.tracks()}
+
+
+@app.delete("/api/sfx/{name}")
+def sfx_delete(name: str):
+    if not sfx.delete(name):
+        raise HTTPException(404)
+    store.log("🔊 SFX eliminato: " + os.path.basename(name))
+    return {"ok": True, "tracks": sfx.tracks()}
 
 
 @app.post("/api/trends/refresh")
