@@ -511,6 +511,17 @@ class Worker(threading.Thread):
         mime, _ = mimetypes.guess_type(path)
         return mime is not None and mime.startswith("image/")
 
+    def is_sdxl(self, path):
+        """Controlla se il file video è già in risoluzione 1080p (1920x1080)."""
+        try:
+            r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                "-show_entries", "stream=width,height", "-of", "csv=p=0", path],
+                               capture_output=True, text=True)
+            w, h = r.stdout.strip().split(",")
+            return int(w) >= 1800 and int(h) >= 900  # considera 1080p se minimo 1800x900
+        except Exception:
+            return False
+
     def edit_proposal(self, prop):
         s = self.store
         try:
@@ -530,6 +541,15 @@ class Worker(threading.Thread):
             raise
         if out is None:
             return
+        # --- Upscale a 1080p definitivo ---
+        if not self.is_sdxl(out):
+            ts = int(time.time())
+            out_1080p = os.path.join(VIDEOS, f"v_{ts}_1080p.mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", out,
+                            "-vf", "scale=1920:1080:lanczos",
+                            "-c:a", "copy", out_1080p], check=True)
+            out = out_1080p
+        # -----------------------------------
         vid = s.add_video(plan["title"], plan["description"], ["edit"], prop["text"], json.dumps(plan, ensure_ascii=False), out, plan=plan)
         s.finish_proposal(prop["id"], vid)
         s.log(f"Video montato #{vid} pronto: {plan['title']}")
