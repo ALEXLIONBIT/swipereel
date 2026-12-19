@@ -1154,19 +1154,25 @@ public class MainActivity extends Activity {
         shareIntent.putExtra(Intent.EXTRA_TEXT, shareText);
         shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         
-        if (packageName != null) {
-            shareIntent.setPackage(packageName);
-            // Verifica se l'app è installata
-            if (getPackageManager().resolveActivity(shareIntent, 0) == null) {
-                toast("App non installata: " + platform);
-                return;
-            }
-        }
-        
         try {
+            // Prova a condividere sull'app specifica se richiesta
+            if (packageName != null) {
+                shareIntent.setPackage(packageName);
+            }
             startActivity(Intent.createChooser(shareIntent, "Condividi su " + platform));
         } catch (Exception e) {
             toast("Errore condivisione: " + e.getMessage());
+            // Fallback: prova share generico se l'app specifica non funziona
+            try {
+                Intent fallback = new Intent(Intent.ACTION_SEND);
+                fallback.setType("video/mp4");
+                fallback.putExtra(Intent.EXTRA_STREAM, contentUri);
+                fallback.putExtra(Intent.EXTRA_TEXT, shareText);
+                fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(fallback, "Condividi video (sistema)"));
+            } catch (Exception e2) {
+                toast("Nessuna app per condividere video");
+            }
         }
     }
 
