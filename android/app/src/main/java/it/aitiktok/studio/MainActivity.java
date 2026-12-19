@@ -35,6 +35,7 @@ import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -391,19 +392,30 @@ public class MainActivity extends Activity {
             });
         });
         bar.addView(agentSw);
+        HorizontalScrollView btnScroll = new HorizontalScrollView(this);
+        btnScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout btnRow = hbox();
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
+        btnRow.setPadding(0, dp(4), 0, dp(4));
         TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️"), bShare = iconBtn("📤");
         bThink.setOnClickListener(v -> showThinking());
         bRep.setOnClickListener(v -> showReport());
         bProp.setOnClickListener(v -> showProposal(0, ""));
         bLiked.setOnClickListener(v -> showLiked());
         bSet.setOnClickListener(v -> showSettings());
-        bShare.setOnClickListener(v -> { if (current != null) showShareDialog(current); else toast("Nessun video da condividere"); });
-        bar.addView(bThink);
-        bar.addView(bRep);
-        bar.addView(bProp);
-        bar.addView(bLiked);
-        bar.addView(bSet);
-        bar.addView(bShare);
+        bShare.setOnClickListener(v -> {
+            android.util.Log.d("SwipeReel", "Share button clicked, current=" + current);
+            if (current != null) showShareDialog(current);
+            else toast("Nessun video da condividere");
+        });
+        btnRow.addView(bThink);
+        btnRow.addView(bRep);
+        btnRow.addView(bProp);
+        btnRow.addView(bLiked);
+        btnRow.addView(bSet);
+        btnRow.addView(bShare);
+        btnScroll.addView(btnRow);
+        bar.addView(btnScroll, new LinearLayout.LayoutParams(0, -2, 1f));
         col.addView(bar);
 
         cardHolder = new FrameLayout(this);
@@ -1873,7 +1885,7 @@ public class MainActivity extends Activity {
 
     TextView iconBtn(String s) {
         TextView t = text(s, 22, Color.WHITE, false);
-        t.setPadding(dp(6), dp(4), dp(6), dp(4));
+        t.setPadding(dp(8), dp(6), dp(8), dp(6));
         return t;
     }
 
