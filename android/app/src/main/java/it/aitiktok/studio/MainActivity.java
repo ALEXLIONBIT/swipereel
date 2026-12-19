@@ -943,7 +943,7 @@ public class MainActivity extends Activity {
             f.put("text", text);
             f.put("video_id", String.valueOf(target != null ? target.id : 0));
             f.put("scope", target != null ? "video" : "altro");
-            f.put("info", "app 1.16; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+            f.put("info", "app 1.17; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
                     + "; stato: " + statusTv.getText());
             Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
                 if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
@@ -1578,10 +1578,22 @@ public class MainActivity extends Activity {
         sp.setOnCheckedChangeListener((b, on) -> { prefs.edit().putBoolean("speed", on).apply(); });
         TextView spd = text("Con la modalità veloce attiva, dopo un like o un dislike non ti chiede il motivo.", 12, MUT, false);
         spd.setPadding(0, dp(2), 0, dp(14));
+        
+        Switch sr = new Switch(this);
+        sr.setText("🔔 Squillo chiamate  ");
+        sr.setTextColor(Color.WHITE);
+        sr.setTextSize(16);
+        sr.setChecked(prefs.getBoolean("ring", true));
+        sr.setOnCheckedChangeListener((b, on) -> { prefs.edit().putBoolean("ring", on).apply(); });
+        TextView srd = text("Se attivo, quando l'agente ha una domanda (trend/ballo/musica) il telefono squilla (suoneria ripetuta 1 min). Di notte (21-8) e con Non disturbare non squilla mai.", 12, MUT, false);
+        srd.setPadding(0, dp(2), 0, dp(14));
+        
         TextView info = text("Collegato a: " + prefs.getString("host", "") + (prefs.getString("host2", "").isEmpty() ? "" : "\nDa fuori casa (Tailscale): " + prefs.getString("host2", "")) + "\n\nFoto, persone secondarie, trend, canzoni e impostazioni dell'agente si cambiano dalla Dashboard PC, anche dal telefono.", 14, Color.WHITE, false);
         info.setPadding(0, dp(8), 0, dp(8));
         box.addView(sp);
         box.addView(spd);
+        box.addView(sr);
+        box.addView(srd);
         box.addView(info);
         AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni").setView(box)
                 .setPositiveButton("Chiudi", null)
