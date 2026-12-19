@@ -135,6 +135,26 @@ final class Api {
         o.write("\r\n".getBytes());
     }
 
+    /** Carica un singolo file audio nella libreria musicale del server (POST /api/music). */
+    static String uploadMusic(File audioFile) throws IOException {
+        String bd = "----aitiktok" + System.nanoTime();
+        HttpURLConnection c = open("/api/music", "POST", 120000);
+        c.setDoOutput(true);
+        c.setChunkedStreamingMode(65536);
+        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + bd);
+        try (OutputStream o = c.getOutputStream()) {
+            // Solo il file audio, niente campi di testo
+            o.write(("--" + bd + "\r\nContent-Disposition: form-data; name=\"files\"; filename=\"" + audioFile.getName()
+                    + "\"\r\nContent-Type: audio/mpeg\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            try (InputStream in = new FileInputStream(audioFile)) {
+                byte[] b = new byte[65536]; int n;
+                while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            }
+            o.write(("\r\n--" + bd + "--\r\n").getBytes());
+        }
+        return finish(c);
+    }
+
     static void download(String path, File out) throws IOException {
         HttpURLConnection c = open(path, "GET", 120000);
         int code = c.getResponseCode();

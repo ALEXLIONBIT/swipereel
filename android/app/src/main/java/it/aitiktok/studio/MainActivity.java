@@ -124,6 +124,7 @@ public class MainActivity extends Activity {
     LinearLayout dashBox;
     ValueCallback<Uri[]> fileChooseCb;
     boolean dashResumeVideo;
+    boolean songFilePending;
 
     final Runnable pollR = new Runnable() {
         public void run() { if (!active) return; pollStatus(); ui.postDelayed(this, 4000); }
@@ -943,7 +944,7 @@ public class MainActivity extends Activity {
             f.put("text", text);
             f.put("video_id", String.valueOf(target != null ? target.id : 0));
             f.put("scope", target != null ? "video" : "altro");
-            f.put("info", "app 1.17; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
+            f.put("info", "app 1.18; " + android.os.Build.MODEL + "; Android " + android.os.Build.VERSION.RELEASE
                     + "; stato: " + statusTv.getText());
             Api.async(() -> Api.postMultipart("/api/reports", f, "audio", audio, "", null), (r, e) -> {
                 if (e != null) { toast("Non inviato: " + e.getMessage()); ok.setEnabled(true); ok.setText("Invia"); return; }
@@ -1216,6 +1217,13 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == REQ_DASH_FILE) {
+            if (songFilePending) {
+                songFilePending = false;
+                if (res == RESULT_OK && data != null && data.getData() != null) {
+                    addSongFile(data.getData());
+                }
+                return;
+            }
             if (fileChooseCb != null) {
                 Uri[] uris = null;
                 if (res == RESULT_OK && data != null) {
@@ -1594,6 +1602,11 @@ public class MainActivity extends Activity {
         box.addView(spd);
         box.addView(sr);
         box.addView(srd);
+        
+        TextView addSong = button("🎵 Aggiungi canzone", ACC);
+        addSong.setOnClickListener(v -> showAddSongDialog());
+        box.addView(addSong);
+        
         box.addView(info);
         AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni").setView(box)
                 .setPositiveButton("Chiudi", null)
@@ -1607,6 +1620,69 @@ public class MainActivity extends Activity {
         dash.setOnClickListener(v -> { dlg.dismiss(); showDashboard(); });
         box.addView(dash, 0);
         dlg.show();
+    }
+
+    /** Dialog per aggiungere una canzone: cerca su YouTube o carica file. */
+    void showAddSongDialog() {
+        LinearLayout box = vbox();
+        box.setPadding(dp(22), dp(8), dp(22), dp(4));
+        
+        TextView searchLabel = text("Cerca e scarica (nome + artista, es. \"LUNATIC Slowed\")", 14, MUT, false);
+        EditText searchField = field("LUNATIC Slowed CASAP");
+        searchField.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(searchLabel);
+        box.addView(searchField);
+        
+        TextView fileLabel = text("Oppure carica file audio", 14, MUT, false);
+        fileLabel.setPadding(0, dp(12), 0, dp(4));
+        TextView fileBtn = button("📎 Scegli file audio", CARD);
+        fileBtn.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("audio/*");
+            i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/opus", "audio/flac", "audio/aac"});
+                songFilePending = true;
+                startActivityForResult(Intent.createChooser(i, "Scegli file audio"), REQ_DASH_FILE);
+        });
+        box.addView(fileLabel);
+        box.addView(fileBtn);
+        
+        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("🎵 Aggiungi canzone").setView(box)
+                .setPositiveButton("Cerca e scarica", (d, w) -> {
+                    String q = searchField.getText().toString().trim();
+                    if (!q.isEmpty()) addSongSearch(q);
+                })
+                .setNegativeButton("Chiudi", null)
+                .create();
+        dlg.show();
+    }
+
+    void addSongSearch(String query) {
+        toast("Scarico: " + query + "...");
+        Api.async(() -> Api.postJson("/api/music/search", "{\"query\":\"" + query.replace("\"", "\\\"") + "\"}"),
+                (r, e) -> {
+                    if (e != null) toast("Errore: " + e.getMessage());
+                    else toast("Canzone aggiunta ✓");
+                });
+    }
+
+    void addSongFile(Uri uri) {
+        toast("Carico file...");
+        Api.async(() -> {
+            File f = new File(getCacheDir(), "song_upload" + System.currentTimeMillis());
+            try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(f)) {
+                byte[] b = new byte[65536]; int n;
+                while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            }
+            return f;
+        }, (f, e) -> {
+            if (e != null) { toast("Errore lettura: " + e.getMessage()); return; }
+            Api.async(() -> Api.uploadMusic(f), (r, ex) -> {
+                f.delete();
+                if (ex != null) toast("Errore upload: " + ex.getMessage());
+                else toast("Canzone caricata ✓");
+            });
+        });
     }
 
     /** La dashboard del PC (stessa pagina web) dentro l'app, con upload di foto/file. */
