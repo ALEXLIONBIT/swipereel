@@ -47,10 +47,12 @@ import android.widget.VideoView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -1146,7 +1148,42 @@ public class MainActivity extends Activity {
         String desc = t.desc != null ? t.desc : "";
         String shareText = title + "\n\n" + desc + "\n\n#SwipeReel #Shorts #TikTok #Reels";
         
-        Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".provider", videoFile);
+        // --- Upscale a 1080p prima di condividere (solo per YouTube/Instagram/TikTok) ---
+        String outFile = videoFile.getAbsolutePath();
+        if (platform.equals("youtube") || platform.equals("instagram") || platform.equals("tiktok")) {
+            // Esegui upscale usando script esterno; lo script stampa OUTPUT <file> alla fine
+            try {
+                Process p = Runtime.getRuntime().exec(new String[]{"/home/ale/ltx-tools/upscale_video.sh", videoFile.getAbsolutePath()});
+                // Lo script è bloccante: attende l'upscaling (circa 30s per 5s di video 1024x576)
+                p.waitFor();
+                // Leggere l'output per trovare il file upscaled (linea che inizia con "OUTPUT ")
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.startsWith("OUTPUT ")) {
+                            String outPath = line.substring("OUTPUT ".length()).trim();
+                            File f = new File(outPath);
+                            if (f.exists() && f.length() > 10000) {
+                                outFile = outPath;
+                                break;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                // Se upscale fallisce, continua con il file originale
+                // e stampa errore in log ma non bloccare la condivisione
+                e.printStackTrace();
+            }
+        }
+        File shareFile = new File(outFile);
+        if (!shareFile.exists() || !shareFile.isFile()) {
+            toast("Errore: file upscale non trovato, uso originale");
+            shareFile = videoFile;
+        }
+        // ---------------------------------------------------------------
+        
+        Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".provider", shareFile);
         
         Intent shareIntent = new Intent(Intent.ACTION_SEND);
         shareIntent.setType("video/mp4");
