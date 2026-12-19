@@ -1141,19 +1141,95 @@ public class MainActivity extends Activity {
 
     /** Condivide il video con titolo e descrizione precompilati. */
     void shareToPlatform(Item t, String platform, String packageName) {
-        File videoFile = t.file;
-        if (videoFile == null || !videoFile.exists()) { toast("File non trovato"); return; }
+        // Determina il file da condividere
+        File shareFile = t.file;
+        boolean isImage = (t.kind != null && t.kind.equals("photo")) || 
+                         (shareFile != null && shareFile.getName().toLowerCase().endsWith(".jpg")) ||
+                         (shareFile != null && shareFile.getName().toLowerCase().endsWith(".png"));
+        
+        // Se è un'immagine e la piattaforma è YouTube, dobbiamo creare un video da essa
+        if (isImage && platform.equals("youtube")) {
+            // Crea un video temporaneo dall'immagine (loop 5 secondi)
+            try {
+                String ts = String.valueOf(System.currentTimeMillis());
+                File videoFromImg = new File(getCacheDir(), "share_img_" + ts + ".mp4");
+                Process p = Runtime.getRuntime().exec(new String[]{
+                    "ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", shareFile.getAbsolutePath(),
+                    "-t", "5", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
+                    "-vf", "scale=1920:1080:lanczos", "-c:a", "aac", "-b:a", "128k", videoFromImg.getAbsolutePath()
+                });
+                int exitCode = p.waitFor();
+                if (exitCode != 0) {
+                    toast("Errore ffmpeg conversione immagine a video, uso originale");
+                    return;
+                }
+                if (videoFromImg.exists() && videoFromImg.length() > 10000) {
+                    shareFile = videoFromImg;
+                    isImage = false; // ora è un video
+                    toast("Immagine convertita in video per YouTube Shorts");
+                } else {
+                    toast("Errore conversione immagine a video, uso originale");
+                }
+            } catch (Exception e) {
+                toast("Errore creazione video da immagine: " + e.getMessage());
+                // Continueremo con share immagine normale
+            }
+        }
+        
+        // Se ancora è un'immagine, controlla la piattaforma
+        if (isImage) {
+            String title = t.title != null ? t.title : "SwipeReel";
+            String desc = t.desc != null ? t.desc : "";
+            String shareText = title + "\n\n" + desc + "\n\n#SwipeReel #Shorts #TikTok #Reels";
+            
+            Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".provider", shareFile);
+            
+            Intent shareIntent = new Intent(Intent.ACTION_SEND);
+            String mimeType = "image/jpeg";
+            if (shareFile.getName().toLowerCase().endsWith(".png")) {
+                mimeType = "image/png";
+            }
+            shareIntent.setType(mimeType);
+            shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+            shareIntent.putExtra(Intent.EXTRA_TEXT, shareText);
+            shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            
+            try {
+                if (packageName != null) {
+                    shareIntent.setPackage(packageName);
+                }
+                startActivity(Intent.createChooser(shareIntent, "Condividi su " + platform));
+                return;
+            } catch (Exception e) {
+                toast("Errore condivisione immagine: " + e.getMessage());
+                // Fallback share generico
+                try {
+                    Intent fallback = new Intent(Intent.ACTION_SEND);
+                    fallback.setType(mimeType);
+                    fallback.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    fallback.putExtra(Intent.EXTRA_TEXT, shareText);
+                    fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(fallback, "Condividi immagine (sistema)"));
+                } catch (Exception e2) {
+                    toast("Nessuna app per condividere immagini");
+                }
+                return;
+            }
+        }
+        
+        // Codice originale per i video (upscale + share)
+        if (shareFile == null || !shareFile.exists()) { toast("File non trovato"); return; }
         
         String title = t.title != null ? t.title : "SwipeReel";
         String desc = t.desc != null ? t.desc : "";
         String shareText = title + "\n\n" + desc + "\n\n#SwipeReel #Shorts #TikTok #Reels";
         
         // --- Upscale a 1080p prima di condividere (solo per YouTube/Instagram/TikTok) ---
-        String outFile = videoFile.getAbsolutePath();
+        String outFile = shareFile.getAbsolutePath();
         if (platform.equals("youtube") || platform.equals("instagram") || platform.equals("tiktok")) {
             // Esegui upscale usando script esterno; lo script stampa OUTPUT <file> alla fine
             try {
-                Process p = Runtime.getRuntime().exec(new String[]{"/home/ale/ltx-tools/upscale_video.sh", videoFile.getAbsolutePath()});
+                Process p = Runtime.getRuntime().exec(new String[]{"/home/ale/ltx-tools/upscale_video.sh", shareFile.getAbsolutePath()});
                 // Lo script è bloccante: attende l'upscaling (circa 30s per 5s di video 1024x576)
                 p.waitFor();
                 // Leggere l'output per trovare il file upscaled (linea che inizia con "OUTPUT ")
@@ -1176,14 +1252,14 @@ public class MainActivity extends Activity {
                 e.printStackTrace();
             }
         }
-        File shareFile = new File(outFile);
-        if (!shareFile.exists() || !shareFile.isFile()) {
+        File upFile = new File(outFile);
+        if (!upFile.exists() || !upFile.isFile()) {
             toast("Errore: file upscale non trovato, uso originale");
-            shareFile = videoFile;
+            upFile = shareFile;
         }
         // ---------------------------------------------------------------
         
-        Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".provider", shareFile);
+        Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".provider", upFile);
         
         Intent shareIntent = new Intent(Intent.ACTION_SEND);
         shareIntent.setType("video/mp4");
