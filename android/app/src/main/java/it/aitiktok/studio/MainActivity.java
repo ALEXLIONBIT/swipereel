@@ -391,17 +391,19 @@ public class MainActivity extends Activity {
             });
         });
         bar.addView(agentSw);
-        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️");
+        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️"), bShare = iconBtn("📤");
         bThink.setOnClickListener(v -> showThinking());
         bRep.setOnClickListener(v -> showReport());
         bProp.setOnClickListener(v -> showProposal(0, ""));
         bLiked.setOnClickListener(v -> showLiked());
         bSet.setOnClickListener(v -> showSettings());
+        bShare.setOnClickListener(v -> { if (current != null) showShareDialog(current); else toast("Nessun video da condividere"); });
         bar.addView(bThink);
         bar.addView(bRep);
         bar.addView(bProp);
         bar.addView(bLiked);
         bar.addView(bSet);
+        bar.addView(bShare);
         col.addView(bar);
 
         cardHolder = new FrameLayout(this);
