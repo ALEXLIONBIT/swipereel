@@ -91,7 +91,9 @@ def video_json(v):
     return {"id": v["id"], "title": v["title"], "description": v["description"],
             "tags": json.loads(v["tags"] or "[]"), "status": v["status"], "created": v["created"],
             "url": f"/api/video/{v['id']}", "hq": int(v.get("hq") or 0), "kind": v.get("kind") or "video",
-            "reason_tags": json.loads(v.get("reason_tags") or "[]"), "reason_text": v.get("reason_text") or ""}
+            "reason_tags": json.loads(v.get("reason_tags") or "[]"), "reason_text": v.get("reason_text") or "",
+            "source_url": v.get("source_url") or "", "comment": v.get("comment") or "",
+            "comment_status": v.get("comment_status") or "", "platform": v.get("platform") or ""}
 
 
 # --- pannello PC ----------------------------------------------------------------------------------------
@@ -146,6 +148,16 @@ async def set_config(request: Request):
             store.cfg[k] = v
     store.save_cfg()
     return get_config()
+
+
+@app.post("/api/credentials")
+async def set_credential(request: Request):
+    """Salva un token di pubblicazione (TikTok o YouTube). Lo metti tu, io lo leggo solo da qui o da env."""
+    body = await request.json()
+    for k, v in body.items():
+        if k in ("tiktok_token", "youtube_token"):
+            s.set_credential(k, str(v))
+    return {"ok": True}
 
 
 # --- foto del viso --------------------------------------------------------------------------------------
@@ -380,6 +392,14 @@ async def vote(request: Request):
                 os.remove(v["file"])
             store.set_status(v["id"], "disliked")
         store.log(f"{'👍' if up else '👎'} #{v['id']} {v['title']}")
+    if v.get("kind") == "source":
+        if up:
+            store.set_comment(v["id"], v.get("comment") or "", "approved")
+            store.log(f"👍 commento approvato #{v['id']}")
+        else:
+            store.set_comment(v["id"], v.get("comment") or "", "dropped")
+            store.log(f"👎 commento scartato #{v['id']}")
+        return {"ok": True, "pending": store.count("pending")}
     return {"ok": True, "pending": store.count("pending")}
 
 
@@ -406,6 +426,32 @@ async def reason(id: int = Form(...), tags: str = Form("[]"), text: str = Form("
                 store.log(f"Trascrizione fallita: {e}")
         threading.Thread(target=work, daemon=True).start()
     return {"ok": True}
+
+
+@app.post("/api/publish/{vid}")
+def publish_source_api(vid: int):
+    """Pubblica il commento approvato su TikTok/YouTube usando il tuo token (da env o da /api/credentials)."""
+    v = s.get(vid)
+    if not v or v.get("kind") != "source" or v.get("comment_status") != "approved":
+        raise HTTPException(404, "nessun commento approvato da pubblicare")
+    platform = (v.get("platform") or "tiktok").lower()
+    token = s.get_credential(f"{platform.upper()}_TOKEN", "")
+    if not token:
+        raise HTTPException(400, f"Token {platform} non configurato. Metti {platform.upper()}_TOKEN come variabile d'ambiente o usa POST /api/credentials.")
+    try:
+        import publish
+        if platform == "tiktok":
+            publish.publish_tiktok(token, v["file"], v.get("comment") or "")
+        elif platform == "youtube":
+            publish.publish_youtube(token, v["file"], v.get("comment") or "")
+        else:
+            raise ValueError(f"Piattaforma non supportata: {platform}")
+        s.set_published(vid)
+        s.log(f"📤 Commento pubblicato su {platform}: #{vid}")
+        return {"ok": True, "published": True}
+    except Exception as e:
+        s.log(f"Pubblicazione fallita #{vid}: {e}")
+        raise HTTPException(500, str(e)[:300])
 
 
 @app.get("/api/thoughts")
@@ -514,6 +560,34 @@ def add_proposal(text: str = Form(""), audio: UploadFile = File(None), video: Up
 def del_proposal(pid: int):
     store.delete_proposal(pid)
     return {"ok": True}
+
+
+@app.post("/api/source")
+async def add_source(request: Request):
+    """Incolli un link TikTok/YouTube Shorts: lo scarico, l'AI scrive un commento, tu decidi se pubblicarlo."""
+    body = await request.json()
+    url = str(body.get("url", "")).strip()
+    platform = str(body.get("platform", "tiktok")).strip().lower()
+    if not url:
+        raise HTTPException(400, "link mancante")
+    if platform not in ("tiktok", "youtube"):
+        raise HTTPException(400, "piattaforma non valida (tiktok o youtube)")
+    try:
+        d = subprocess.run(["yt-dlp", "--dump-json", "--skip-download", "--no-warnings", url],
+                           capture_output=True, text=True, timeout=90)
+        info = json.loads(d.stdout.splitlines()[0])
+    except Exception as e:
+        raise HTTPException(400, f"non riesco a leggere il link: {e}")
+    title = info.get("title") or "Video"
+    desc = (info.get("description") or "")[:300]
+    out = os.path.join(VIDEOS, f"src_{int(time.time())}.mp4")
+    r = subprocess.run(["yt-dlp", "-f", "best[height<=720]", "-o", out, url],
+                       capture_output=True, text=True, timeout=300)
+    if r.returncode != 0 or not os.path.exists(out):
+        raise HTTPException(400, f"download fallito: {(r.stderr or '').strip()[-200:]}")
+    vid = s.add_source_video(title, desc, out, url, platform)
+    s.think("source", f"Nuovo video da commentare ({platform})", title)
+    return {"id": vid, "title": title, "platform": platform}
 
 
 @app.get("/api/trends")

@@ -63,6 +63,22 @@ pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var
  <p class="mut" id="propVidName" style="margin:6px 0 0;font-size:13px">Se vuoi modificare un video: allegalo e scrivi cosa cambiare. Se scrivi "edita" senza allegare nulla, uso l'ultimo preferito. Puoi anche scrivere un'indicazione generale («voglio più video con canzoni phonk», «usa canzoni di natale», «video più lunghi»): l'agente la applica a tutti i video futuri. Per la musica chiedi una canzone vera: «con LUNATIC slowed», «con Jingle Bell Rock».</p>
  <div id="props" style="margin-top:10px"></div></section>
 
+<section class="card"><h2>🔗 Video da commentare (TikTok / YouTube Shorts)</h2>
+  <label>Incolla un link</label>
+  <div class="row"><input type="text" id="srcUrl" placeholder="https://www.tiktok.com/... o youtube.com/shorts/...">
+  <select id="srcPlat" style="flex:0"><option value="tiktok">TikTok</option><option value="youtube">YouTube Shorts</option></select>
+  <button id="srcGo">Aggiungi</button></div>
+  <label>In coda</label><div id="srcList" style="margin-top:6px"></div>
+  <p class="mut">L'AI guarda il video e scrive un commento. Nell'app: swipe ➡ pubblica, swipe ⬅ scarta. Serve il tuo token della piattaforma (sotto).</p>
+</section>
+<section class="card"><h2>🔑 Credenziali pubblicazione (le metti tu)</h2>
+  <p class="mut" style="margin-top:0">Non scrivo né memorizzo credenziali. Metti le tue variabili d'ambiente prima di avviare il server, es.:</p>
+  <div class="mut" style="font-family:ui-monospace,monospace;font-size:12px;background:var(--bg);padding:8px;border-radius:8px">export TIKTOK_TOKEN="il_tuo_token"\nexport YOUTUBE_TOKEN="il_tuo_token"\n./run.sh</div>
+  <p class="mut" style="margin-top:8px">Oppure incollale qui (restano solo in data/ su questo PC, non escono mai):</p>
+  <div class="row"><div><label>TIKTOK_TOKEN</label><input type="text" id="tokTik" placeholder="token TikTok"></div></div>
+  <div class="row" style="margin-top:8px"><div><label>YOUTUBE_TOKEN</label><input type="text" id="tokYt" placeholder="token YouTube"></div></div>
+  <div class="row" style="margin-top:10px"><button id="tokSave">Salva credenziali</button> <span class="mut" id="tokMsg"></span></div>
+</section>
 <section class="card"><h2>🔥 Balletti e musiche virali</h2>
  <label>Trend scelti da te (uno per riga: balletto, suono, formato)</label><textarea id="trM"></textarea>
  <label>Ricerca web automatica (opzionale): indirizzo SearXNG tuo</label><input type="text" id="srch" placeholder="http://127.0.0.1:8888">
@@ -150,6 +166,31 @@ $('propGo').onclick=async()=>{const t=$('prop').value.trim(),v=$('propVid').file
 async function hist(){const h=await api('/history');$('hist').innerHTML=h.map(v=>`<div class="item"><b class="${v.status==='liked'?'up':'down'}">${v.status==='liked'?'👍':'👎'}</b> ${v.title} <span class="mut">— ${v.description}</span><br>${v.reason_tags.map(t=>`<span class="pill">${t}</span>`).join('')}${v.reason_text?`<span class="mut"> “${v.reason_text.replace(/</g,'&lt;')}”</span>`:''}</div>`).join('')||'<span class="mut">Ancora nessun voto.</span>'}
 async function reps(){const r=await api('/reports');$('reps').innerHTML=r.map(x=>`<div class="item"><span class="pill">${x.status==='open'?'aperta':'risolta'}</span> ${(x.text||'(solo video segnalato)').replace(/</g,'&lt;')}${x.video_title?` <span class="mut">— video «${x.video_title.replace(/</g,'&lt;')}» tolto</span>`:''}${x.status==='open'?` <a href="#" onclick="fixRep(${x.id});return false">segna risolta</a>`:''}</div>`).join('')||'<span class="mut">Nessuna segnalazione.</span>'}
 async function fixRep(id){await fetch('/api/reports/'+id+'/fixed',{method:'POST'});reps()}
-faces();chars();loadCfg();pair();props();trends();music();hist();reps();refresh();
-setInterval(refresh,3000);setInterval(()=>{props();hist();reps()},15000);
+async function srcList(){
+ const r=await api('/feed');const box=$('srcList');box.innerHTML='';
+ const srcs=r.filter(v=>v.kind==='source');
+ if(!srcs.length){box.innerHTML='<span class="mut">Nessun video in coda.</span>';return}
+ for(const v of srcs){
+  const d=document.createElement('div');d.className='item';d.style.padding='6px 0';
+  d.innerHTML='<b>'+v.title+'</b> <span class="pill">'+v.platform+'</span> <span class="pill">'+v.comment_status+'</span><br>'+
+   (v.comment?'<span class="mut">💬 '+v.comment+'</span>':'<span class="mut">(commento in arrivo)</span>');
+  box.appendChild(d)}
+}
+$('srcGo').onclick=async()=>{
+ const url=$('srcUrl').value.trim();const plat=$('srcPlat').value;if(!url)return;
+ $('srcGo').disabled=true;
+ const r=await fetch('/api/source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,platform:plat})});
+ const j=await r.json().catch(()=>({}));
+ if(!r.ok){alert('Errore: '+(j.detail||r.status));$('srcGo').disabled=false;return}
+ $('srcUrl').value='';srcList();refresh()};
+$('tokSave').onclick=async()=>{
+ const t=$('tokTik').value.trim();const y=$('tokYt').value.trim();const body={};
+ if(t)body.tiktok_token=t;if(y)body.youtube_token=y;
+ if(!Object.keys(body).length){alert('Inserisci almeno un token');return}
+ const r=await fetch('/api/credentials',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(!r.ok){const j=await r.json().catch(()=>({}));alert('Errore: '+(j.detail||r.status));return}
+ $('tokMsg').textContent='Salvate (solo in data/)';setTimeout(()=>{$('tokMsg').textContent=''},3000);
+};
+faces();chars();loadCfg();pair();props();trends();music();hist();reps();refresh();srcList();
+setInterval(refresh,3000);setInterval(()=>{props();hist();reps();srcList()},15000);
 </script></body></html>
