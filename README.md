@@ -47,7 +47,7 @@ Lo swipe anche dal computer: video, voti con il motivo, schede trend, proposte, 
 - **Windows:** `SwipeReel-windows-x64.exe`, doppio clic. Non è firmato: se Windows lo blocca, «Ulteriori informazioni» → «Esegui comunque».
 - **Linux:** `SwipeReel-linux-x64.tar.gz`, estrai ed esegui `./swipereel/install-linux.sh`.
 
-Il programma trova il PC con SwipeReel sulla rete (o usa `SwipeReel indirizzo:porta`; `--reset` lo dimentica) e apre la pagina `http://PC:8787/client` in una finestra di Edge, Chrome o Chromium. La prima volta da un altro PC chiede il codice della Dashboard. Comandi: → mi piace, ← non mi piace, ↓ ↑ scorri, spazio pausa. Per compilarlo: `client/build.sh` (.NET SDK 10).
+Il programma trova il PC con SwipeReel sulla rete (o usa `SwipeReel indirizzo:porta`; `--reset` lo dimentica) e apre la pagina `http://PC:8787/client`. Se ci sono più browser chiede prima quale usare (oppure `--browser=firefox`): Edge, Chrome, Chromium e Brave aprono una finestra senza barra degli indirizzi, Firefox una finestra normale. La prima volta da un altro PC chiede il codice della Dashboard. Comandi: → mi piace, ← non mi piace, ↓ ↑ scorri, spazio pausa. Per compilarlo: `client/build.sh` (.NET SDK 10).
 
 **⏰ Timer:** in Impostazioni (app) o con ⏰ (client) scegli a che ora l'agente si accende e si spegne.
 
