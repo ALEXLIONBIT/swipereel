@@ -133,6 +133,7 @@ function show(){
  $('empty').hidden=!!it;v.hidden=$('pic').hidden=$('trend').hidden=true;
  $('cTitle').textContent=it&&!it.trend?it.title:'';
  $('cDesc').textContent=it&&!it.trend?it.description:'';
+ if(it&&it.source_url&&it.comment)$('cDesc').textContent+=' — 💬 Commento proposto: «'+it.comment+'» (👍 pubblica, 👎 scarta)';
  if(!it)return;
  if(it.trend){
   $('trend').hidden=false;

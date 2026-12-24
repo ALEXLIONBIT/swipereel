@@ -43,7 +43,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS videos(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               created REAL, title TEXT, description TEXT, tags TEXT,
-              clip1 TEXT, clip2 TEXT, status TEXT DEFAULT 'pending', file TEXT, voted REAL);
+              clip1 TEXT, clip2 TEXT, status TEXT DEFAULT 'pending', file TEXT, voted REAL,
+              source_url TEXT, comment TEXT, comment_status TEXT DEFAULT '', platform TEXT DEFAULT '', published_at TEXT);
             CREATE TABLE IF NOT EXISTS proposals(
               id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, text TEXT, reference TEXT,
               status TEXT DEFAULT 'pending', video_id INTEGER, type TEXT DEFAULT 'video');
@@ -65,7 +66,10 @@ class Store:
                              ("videos", "reason_audio TEXT"), ("proposals", "source TEXT"),
                              ("videos", "hq INTEGER DEFAULT 0"), ("videos", "kind TEXT DEFAULT 'video'"),
                              ("videos", "deleted INTEGER DEFAULT 0"), ("trendcards", "genre TEXT"),
-                             ("trendcards", "bpm INTEGER"), ("videos", "plan TEXT")):
+                             ("trendcards", "bpm INTEGER"), ("videos", "plan TEXT"),
+                             ("videos", "source_url TEXT"), ("videos", "comment TEXT"),
+                             ("videos", "comment_status TEXT"), ("videos", "platform TEXT"),
+                             ("videos", "published_at TEXT")):
                 try:
                     self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN {col}")
                 except sqlite3.OperationalError:
@@ -332,3 +336,57 @@ class Store:
 
     def total_votes(self):
         return self.count("liked") + self.count("disliked")
+
+    # --- credenziali pubblicazione (le metti tu; mai restituite in chiaro dalle GET) ----
+    def set_credential(self, k, v):
+        with self.lock:
+            self.db.execute("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
+            self.db.commit()
+
+    def get_credential(self, k, default=None):
+        v = os.environ.get(k)
+        if v:
+            return v
+        with self.lock:
+            r = self.db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        return r["v"] if r else default
+
+    # --- video da commentare (link TikTok / YouTube Shorts) -----------------------------
+    def add_source_video(self, title, description, file, source_url, platform):
+        with self.lock:
+            cur = self.db.execute(
+                "INSERT INTO videos(created,title,description,tags,status,file,source_url,platform,kind,comment_status) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (time.time(), title, description, json.dumps(["source"], ensure_ascii=False), 'pending',
+                 file, source_url, platform, 'source', 'pending'))
+            self.db.commit()
+            return cur.lastrowid
+
+    def get_source(self, vid):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM videos WHERE id=? AND kind='source'", (vid,)).fetchone()
+        return dict(r) if r else None
+
+    def set_comment(self, vid, comment, status):
+        with self.lock:
+            self.db.execute("UPDATE videos SET comment=?, comment_status=? WHERE id=?",
+                            (comment, status, vid))
+            self.db.commit()
+
+    def set_published(self, vid):
+        with self.lock:
+            self.db.execute("UPDATE videos SET comment_status='published', published_at=? WHERE id=?",
+                            (time.time(), vid))
+            self.db.commit()
+
+    def next_source(self):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM videos WHERE kind='source' AND comment_status='pending' "
+                                "ORDER BY id LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+    def approved_source(self):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM videos WHERE kind='source' AND comment_status='approved' "
+                                "ORDER BY id LIMIT 1").fetchone()
+        return dict(r) if r else None

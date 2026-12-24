@@ -1,5 +1,5 @@
 """L'agente creativo: Qwen (via Ollama) inventa le idee e impara dai pollici su/giù e dai motivi."""
-import json, os, random, re, time, urllib.request
+import base64, glob, json, os, random, re, subprocess, time, urllib.request
 
 import music
 import sfx
@@ -511,6 +511,36 @@ def make_photo_idea(store, proposal=None, can_use_face=True, with_chars=True):
         except Exception as e:
             last = e
     raise RuntimeError(f"Qwen non ha prodotto una foto valida: {last}")
+
+
+def comment_on_video(store, path):
+    """Guarda 4 fotogrammi del video e scrive un commento breve in italiano (max ~220 caratteri)."""
+    frames_dir = os.path.join(store.DATA, "frames", os.path.basename(path))
+    os.makedirs(frames_dir, exist_ok=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path,
+                    "-vf", "fps=1,scale=320:-2", "-frames:v", "4",
+                    os.path.join(frames_dir, "f_%d.jpg")],
+                   capture_output=True, text=True, timeout=120)
+    imgs = sorted(glob.glob(os.path.join(frames_dir, "*.jpg")))
+    if not imgs:
+        return ""
+    content = [{"type": "text", "text":
+        "Guarda questi fotogrammi di un video TikTok o YouTube Shorts. "
+        "Scrivi UN commento breve, divertente, in italiano, da pubblicare sotto il video. "
+        "Massimo 200 caratteri. Niente emoji, niente hashtag, solo il testo del commento."}]
+    for im in imgs:
+        content.append({"type": "image_url",
+                        "image_url": {"url": "data:image/jpeg;base64,"
+                                       + base64.b64encode(open(im, "rb").read()).decode()}})
+    cfg = store.cfg
+    body = {"model": cfg.get("vision_model", "qwen3-vl:30b-a3b"), "stream": False, "keep_alive": 0, "think": False,
+            "messages": [{"role": "user", "content": content}],
+            "options": {"temperature": 0.4, "num_predict": 200}}
+    req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        txt = json.loads(resp.read())["message"]["content"].strip()
+    return txt[:220]
 
 
 def make_trend_cards(store, n=6):

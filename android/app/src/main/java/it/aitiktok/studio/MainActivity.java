@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
     static volatile boolean foreground;     // l'app e' aperta davanti a te: niente squilli
     static final int DIALOG = android.R.style.Theme_DeviceDefault_Dialog_Alert;
 
-    static class Item { int id; String title = "", desc = "", kind = ""; File file; boolean downloading, ready, trend, photo; }
+    static class Item { int id; String title = "", desc = "", kind = "", sourceUrl = "", comment = "", commentStatus = "", platform = ""; File file; boolean downloading, ready, trend, photo; }
 
     /** VideoView che non stira mai il filmato: rispetta il rapporto larghezza/altezza del video, centrandolo. */
     static class FitVideoView extends VideoView {
@@ -592,6 +592,10 @@ public class MainActivity extends Activity {
                 it.title = o.optString("title");
                 it.desc = o.optString("description");
                 it.photo = "photo".equals(o.optString("kind"));
+                it.sourceUrl = o.optString("source_url", "");
+                it.comment = o.optString("comment", "");
+                it.commentStatus = o.optString("comment_status", "");
+                it.platform = o.optString("platform", "");
                 queue.add(it);
             }
             ensureDownloads();
@@ -700,6 +704,9 @@ public class MainActivity extends Activity {
         video.setVisibility(View.VISIBLE);
         capTitle.setText(t.title);
         capDesc.setText(t.desc);
+        if (!t.sourceUrl.isEmpty() && !t.comment.isEmpty()) {
+            capDesc.append("\n\n💬 Commento proposto: «" + t.comment + "»\n➡ pubblica · ⬅ scarta");
+        }
         paused = false;
         video.setVideoPath(t.file.getPath());
         video.setOnPreparedListener(mp -> {
@@ -1040,6 +1047,24 @@ public class MainActivity extends Activity {
                     (r, e) -> { if (e != null) toast("Voto non inviato: " + e.getMessage()); });
             toast(up ? "Ok, ne farò di più così 👍" : "Ok, lo evito 👎");
             showTop();
+            refreshFeed();
+            return;
+        }
+        // commento su video sorgente (TikTok/Shorts): like pubblica, dislike scarta
+        if (!t.sourceUrl.isEmpty()) {
+            stopPreview();
+            Api.async(() -> Api.postJson("/api/vote", "{\"id\":" + t.id + ",\"vote\":\"" + (up ? "up" : "down") + "\"}"),
+                    (r, e) -> { if (e != null) toast("Voto non inviato: " + e.getMessage()); });
+            if (up) {
+                Api.async(() -> new JSONObject(Api.get("/api/publish/" + t.id)), (j, e) -> {
+                    if (e != null) toast("Pubblicazione fallita: " + e.getMessage());
+                    else toast("Commento pubblicato ✓");
+                });
+            } else {
+                toast("Commento scartato");
+            }
+            showTop();
+            ensureDownloads();
             refreshFeed();
             return;
         }
