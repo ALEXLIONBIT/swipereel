@@ -368,11 +368,27 @@ def history():
 
 
 @app.get("/api/video/{vid}")
-def video(vid: int):
+def video(vid: int, as_video: int = 0):
     v = store.get(vid)
     if not v or not v["file"] or not os.path.exists(v["file"]):
         raise HTTPException(404)
+    if as_video and v["file"].lower().endswith(".png"):
+        return FileResponse(photo_video(vid, v["file"]), media_type="video/mp4")
     return FileResponse(v["file"], media_type="image/png" if v["file"].lower().endswith(".png") else "video/mp4")
+
+
+def photo_video(vid, photo):
+    """La foto come video verticale di 5 secondi (YouTube Shorts non accetta immagini)."""
+    os.makedirs(THUMBS, exist_ok=True)
+    out = os.path.join(THUMBS, f"{vid}_video.mp4")
+    if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(photo):
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", photo, "-f", "lavfi", "-i", "anullsrc",
+                            "-t", "5", "-r", "30", "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,"
+                            "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p", "-c:v", "libx264", "-crf", "18",
+                            "-c:a", "aac", "-shortest", out], capture_output=True, timeout=120)
+        if r.returncode != 0:
+            raise HTTPException(500, "video dalla foto non creato")
+    return out
 
 
 @app.get("/api/thumb/{vid}")

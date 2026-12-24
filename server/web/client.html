@@ -41,6 +41,7 @@ input[type=text],textarea{width:100%}textarea{min-height:90px}
  <button id="bProp" title="Proponi un video o una foto">💡</button>
  <button id="bRep" title="Segnala un problema">🚩</button>
  <button id="bLiked" title="Preferiti">❤️</button>
+ <button id="bShare" title="Condividi">📤</button>
  <button id="bTimer" title="Timer dell'agente">⏰</button>
  <button id="bThink" title="Cosa pensa l'agente">🧠</button>
  <button id="bDash" title="Dashboard del PC">⚙️</button>
@@ -165,6 +166,7 @@ async function vote(up){
  const it=items[pos];
  if(!it||voting)return;
  voting=true;
+ if(up&&it.kind==='source')copy(it.comment);
  $('stamp').textContent=up?'👍':'👎';setTimeout(()=>$('stamp').textContent='',500);
  try{
   if(it.trend)await post('/trendcards/'+it.id+'/vote',{vote:up?'up':'down'});
@@ -173,7 +175,7 @@ async function vote(up){
   if(pos>=items.length)pos=0;
   show();
   if(it.kind==='source'){
-   if(up){navigator.clipboard?.writeText(it.comment).catch(()=>{});toast('Commento approvato: lo trovi anche nella Dashboard')}
+   if(up)toast('Commento approvato: lo trovi anche nella Dashboard')
   }else if(!it.trend&&localStorage.getItem('sr_speed')!=='1')openReason(it,up);
  }catch(e){toast(e.message)}
  voting=false;
@@ -247,6 +249,55 @@ $('bRep').onclick=()=>{
   catch(e){err.textContent='⚠️ '+e.message}}})]);
 };
 
+// --- condividi ----------------------------------------------------------------------------------------------
+// Dal browser non si può allegare il file a YouTube/Instagram/TikTok: preparo testo e file e apro la pagina di caricamento.
+function copy(text,field){
+ if(navigator.clipboard&&isSecureContext)return navigator.clipboard.writeText(text).then(()=>true,()=>false);
+ const a=field||document.body.appendChild(el('textarea',{value:text}));   // da un altro PC (http) l'API degli appunti non c'è
+ a.select();const ok=document.execCommand('copy');if(!field)a.remove();
+ return Promise.resolve(ok);
+}
+const SITES=[['📺 YouTube Shorts','YouTube','https://www.youtube.com/upload'],
+ ['📷 Instagram Reels','Instagram (tasto «Crea»)','https://www.instagram.com/'],
+ ['🎵 TikTok','TikTok','https://www.tiktok.com/tiktokstudio/upload']];
+async function downloadHd(v,say,asVideo){
+ let s=await post('/hd/'+v.id,{});                                        // come il tasto Scarica dell'app
+ const t0=Date.now();
+ while(s.hq!==1&&s.hq!==-1&&s.enabled&&Date.now()-t0<20*60*1000){
+  say(s.working?'Preparo l’HD… '+s.progress+'%':'Aspetto che il PC prepari l’HD…');
+  await new Promise(r=>setTimeout(r,3000));
+  s=await api('/hd/'+v.id);
+ }
+ const name='swipereel_'+v.id+(v.kind==='photo'&&!asVideo?'.png':'.mp4');
+ el('a',{href:au('/api/video/'+v.id+(asVideo?'?as_video=1':'')),download:name}).click();
+ return {name,what:s.hq===1?'in HD':'in bozza (l’HD si fa con l’agente acceso)'};
+}
+function share(v){
+ const text=el('textarea',{value:v.title+'\n\n'+v.description+'\n\n#SwipeReel #Shorts #TikTok #Reels'});
+ const msg=el('p',{className:'mut',textContent:'Copio il testo, scarico il file e apro la pagina di caricamento.'});
+ const say=m=>msg.textContent=m;
+ let busy=false;
+ const go=async(site,url)=>{
+  if(busy)return;busy=true;
+  const copied=url?copy(text.value,text):null;                 // subito, finché vale il clic
+  if(url)window.open(url,'_blank','noopener');
+  try{
+   const f=await downloadHd(v,say,v.kind==='photo'&&site==='YouTube'),ok=await copied;
+   say('Scaricato '+f.name+' '+f.what+'.'+(url?' Trascinalo su '+site+(ok?' e incolla il testo.':'. Il testo copialo dal riquadro qui sopra.'):''));
+  }catch(e){say('⚠️ '+e.message)}
+  busy=false;
+ };
+ const sites=SITES.map(([label,site,url])=>el('button',{className:'acc',textContent:label,onclick:()=>go(site,url)}));
+ dialog('📤 Condividi «'+v.title+'»',[text,el('p',{style:'display:flex;flex-wrap:wrap;gap:8px'},...sites,
+  el('button',{textContent:'📋 Copia testo',onclick:async()=>say(await copy(text.value,text)?'Testo copiato.':'Selezionalo e copialo a mano.')}),
+  el('button',{textContent:'⬇ Solo scarica',onclick:()=>go()})),msg]);
+}
+$('bShare').onclick=()=>{
+ const it=items[pos];
+ if(!it||it.trend)return toast('Nessun video da condividere');
+ $('vid').pause();share(it);
+};
+
 $('bLiked').onclick=async()=>{
  const list=await api('/liked');
  const grid=el('div',{className:'grid'},...list.map(v=>el('img',{src:au('/api/thumb/'+v.id),title:v.title,loading:'lazy',onclick:()=>openLiked(v)})));
@@ -257,7 +308,7 @@ function openLiked(v){
  const media=el(v.kind==='photo'?'img':'video',{src:au(v.url),controls:true,autoplay:true,loop:true});
  media.style.cssText='width:100%;max-height:60vh;object-fit:contain';
  const save=el('a',{href:au(v.url),download:'swipereel_'+v.id+(v.kind==='photo'?'.png':'.mp4')},el('button',{className:'acc',textContent:'⬇ Scarica'}));
- dialog(v.title,[media,el('p',{className:'mut',textContent:v.description})],[el('button',{textContent:'← Preferiti',onclick:()=>$('bLiked').onclick()}),save]);
+ dialog(v.title,[media,el('p',{className:'mut',textContent:v.description})],[el('button',{textContent:'← Preferiti',onclick:()=>$('bLiked').onclick()}),el('button',{textContent:'📤 Condividi',onclick:()=>share(v)}),save]);
 }
 
 $('bTimer').onclick=async()=>{

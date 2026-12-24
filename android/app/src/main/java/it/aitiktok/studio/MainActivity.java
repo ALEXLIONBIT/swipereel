@@ -48,12 +48,10 @@ import android.widget.VideoView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -1163,7 +1161,7 @@ public class MainActivity extends Activity {
 
     /** Dialog per condividere il video su YouTube Shorts / Instagram / TikTok. */
     void showShareDialog(final Item t) {
-        if (t == null || t.file == null || !t.file.exists()) { toast("File video non disponibile"); return; }
+        if (t == null || t.trend) { toast("Nessun video da condividere"); return; }
         
         LinearLayout box = vbox();
         box.setPadding(dp(22), dp(16), dp(22), dp(16));
@@ -1189,152 +1187,84 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Annulla", null).show();
     }
 
-    /** Condivide il video con titolo e descrizione precompilati. */
+    /** Condivide in HD con titolo e descrizione: l'HD (e il video fatto da una foto) li prepara il PC. */
     void shareToPlatform(Item t, String platform, String packageName) {
-        // Determina il file da condividere
-        File shareFile = t.file;
-        boolean isImage = (t.kind != null && t.kind.equals("photo")) || 
-                         (shareFile != null && shareFile.getName().toLowerCase().endsWith(".jpg")) ||
-                         (shareFile != null && shareFile.getName().toLowerCase().endsWith(".png"));
-        
-        // Se è un'immagine e la piattaforma è YouTube, dobbiamo creare un video da essa
-        if (isImage && platform.equals("youtube")) {
-            // Crea un video temporaneo dall'immagine (loop 5 secondi)
-            try {
-                String ts = String.valueOf(System.currentTimeMillis());
-                File videoFromImg = new File(getCacheDir(), "share_img_" + ts + ".mp4");
-                Process p = Runtime.getRuntime().exec(new String[]{
-                    "ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", shareFile.getAbsolutePath(),
-                    "-t", "5", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
-                    "-vf", "scale=1920:1080:lanczos", "-c:a", "aac", "-b:a", "128k", videoFromImg.getAbsolutePath()
-                });
-                int exitCode = p.waitFor();
-                if (exitCode != 0) {
-                    toast("Errore ffmpeg conversione immagine a video, uso originale");
-                    return;
-                }
-                if (videoFromImg.exists() && videoFromImg.length() > 10000) {
-                    shareFile = videoFromImg;
-                    isImage = false; // ora è un video
-                    toast("Immagine convertita in video per YouTube Shorts");
-                } else {
-                    toast("Errore conversione immagine a video, uso originale");
-                }
-            } catch (Exception e) {
-                toast("Errore creazione video da immagine: " + e.getMessage());
-                // Continueremo con share immagine normale
-            }
-        }
-        
-        // Se ancora è un'immagine, controlla la piattaforma
-        if (isImage) {
-            String title = t.title != null ? t.title : "SwipeReel";
-            String desc = t.desc != null ? t.desc : "";
-            String shareText = title + "\n\n" + desc + "\n\n#SwipeReel #Shorts #TikTok #Reels";
-            
-            Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".provider", shareFile);
-            
-            Intent shareIntent = new Intent(Intent.ACTION_SEND);
-            String mimeType = "image/jpeg";
-            if (shareFile.getName().toLowerCase().endsWith(".png")) {
-                mimeType = "image/png";
-            }
-            shareIntent.setType(mimeType);
-            shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
-            shareIntent.putExtra(Intent.EXTRA_TEXT, shareText);
-            shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            
-            try {
-                if (packageName != null) {
-                    shareIntent.setPackage(packageName);
-                }
-                startActivity(Intent.createChooser(shareIntent, "Condividi su " + platform));
-                return;
-            } catch (Exception e) {
-                toast("Errore condivisione immagine: " + e.getMessage());
-                // Fallback share generico
-                try {
-                    Intent fallback = new Intent(Intent.ACTION_SEND);
-                    fallback.setType(mimeType);
-                    fallback.putExtra(Intent.EXTRA_STREAM, contentUri);
-                    fallback.putExtra(Intent.EXTRA_TEXT, shareText);
-                    fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(Intent.createChooser(fallback, "Condividi immagine (sistema)"));
-                } catch (Exception e2) {
-                    toast("Nessuna app per condividere immagini");
-                }
+        final boolean[] done = {false};                     // annullato oppure gia' in condivisione
+        final Runnable[] poll = new Runnable[1];
+        final AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("Preparo il video")
+                .setMessage("Chiedo l'HD al PC...").setCancelable(false)
+                .setPositiveButton("Condividi la bozza ora", null)
+                .setNegativeButton("Annulla", (d, w) -> { done[0] = true; ui.removeCallbacks(poll[0]); }).create();
+        dlg.show();
+        // YouTube vuole un video: per una foto lo crea il PC
+        final boolean photo = t.photo && !"youtube".equals(platform);
+        final String path = "/api/video/" + t.id + (t.photo && !photo ? "?as_video=1" : "");
+        final Runnable fetch = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            ui.removeCallbacks(poll[0]);
+            dlg.setMessage("Scarico sul telefono...");
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            Api.async(() -> {
+                File f = new File(getCacheDir(), "share_" + t.id + (photo ? ".png" : ".mp4"));
+                f.delete();
+                Api.download(path, f);
+                return f;
+            }, (f, e) -> {
+                if (!dlg.isShowing()) return;               // annullato mentre scaricava
+                if (e != null) { dlg.setMessage("Non riuscito: " + e.getMessage()); return; }
+                Runnable send = () -> { dlg.dismiss(); sendShare(t, f, photo, platform, packageName); };
+                if (foreground) { send.run(); return; }     // con l'app in secondo piano Android non apre la condivisione
+                dlg.setMessage("Pronto.");
+                android.widget.Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+                ok.setText("Condividi");
+                ok.setEnabled(true);
+                ok.setOnClickListener(v -> send.run());
+            });
+        };
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> fetch.run());
+        final long t0 = System.currentTimeMillis();
+        final java.util.function.Consumer<JSONObject> check = r -> {
+            if (done[0]) return;
+            int hq = r.optInt("hq");
+            boolean give = hq == -1 || !r.optBoolean("enabled", true) || System.currentTimeMillis() - t0 > 20 * 60 * 1000;
+            if (hq == 1 || give) {
+                if (hq != 1) toast("HD non disponibile: condivido la bozza");
+                fetch.run();
                 return;
             }
-        }
-        
-        // Codice originale per i video (upscale + share)
-        if (shareFile == null || !shareFile.exists()) { toast("File non trovato"); return; }
-        
-        String title = t.title != null ? t.title : "SwipeReel";
-        String desc = t.desc != null ? t.desc : "";
-        String shareText = title + "\n\n" + desc + "\n\n#SwipeReel #Shorts #TikTok #Reels";
-        
-        // --- Upscale a 1080p prima di condividere (solo per YouTube/Instagram/TikTok) ---
-        String outFile = shareFile.getAbsolutePath();
-        if (platform.equals("youtube") || platform.equals("instagram") || platform.equals("tiktok")) {
-            // Esegui upscale usando script esterno; lo script stampa OUTPUT <file> alla fine
-            try {
-                Process p = Runtime.getRuntime().exec(new String[]{"/home/ale/ltx-tools/upscale_video.sh", shareFile.getAbsolutePath()});
-                // Lo script è bloccante: attende l'upscaling (circa 30s per 5s di video 1024x576)
-                p.waitFor();
-                // Leggere l'output per trovare il file upscaled (linea che inizia con "OUTPUT ")
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        if (line.startsWith("OUTPUT ")) {
-                            String outPath = line.substring("OUTPUT ".length()).trim();
-                            File f = new File(outPath);
-                            if (f.exists() && f.length() > 10000) {
-                                outFile = outPath;
-                                break;
-                            }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                // Se upscale fallisce, continua con il file originale
-                // e stampa errore in log ma non bloccare la condivisione
-                e.printStackTrace();
-            }
-        }
-        File upFile = new File(outFile);
-        if (!upFile.exists() || !upFile.isFile()) {
-            toast("Errore: file upscale non trovato, uso originale");
-            upFile = shareFile;
-        }
-        // ---------------------------------------------------------------
-        
-        Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".provider", upFile);
-        
-        Intent shareIntent = new Intent(Intent.ACTION_SEND);
-        shareIntent.setType("video/mp4");
-        shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
-        shareIntent.putExtra(Intent.EXTRA_TEXT, shareText);
-        shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        
+            dlg.setMessage(r.optBoolean("working") ? "Preparo l'HD... " + r.optInt("progress") + "%" : "Aspetto che il PC prepari l'HD...");
+            ui.postDelayed(poll[0], 3000);
+        };
+        poll[0] = () -> Api.async(() -> new JSONObject(Api.get("/api/hd/" + t.id)), (r, e) -> {
+            if (done[0]) return;
+            if (e != null) { dlg.setMessage("PC non raggiungibile, riprovo..."); ui.postDelayed(poll[0], 4000); return; }
+            check.accept(r);
+        });
+        Api.async(() -> new JSONObject(Api.postJson("/api/hd/" + t.id, "{}")), (r, e) -> {
+            if (done[0]) return;
+            if (e != null) { done[0] = true; dlg.setMessage("Questo video non c'è più sul PC."); return; }
+            check.accept(r);
+        });
+    }
+
+    /** Passa il file scaricato a YouTube, Instagram, TikTok o alla condivisione di sistema. */
+    void sendShare(Item t, File file, boolean photo, String platform, String packageName) {
+        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".provider", file);
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType(photo ? "image/png" : "video/mp4");
+        share.putExtra(Intent.EXTRA_STREAM, uri);
+        share.putExtra(Intent.EXTRA_TEXT, t.title + "\n\n" + t.desc + "\n\n#SwipeReel #Shorts #TikTok #Reels");
+        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (packageName != null) share.setPackage(packageName);
         try {
-            // Prova a condividere sull'app specifica se richiesta
-            if (packageName != null) {
-                shareIntent.setPackage(packageName);
-            }
-            startActivity(Intent.createChooser(shareIntent, "Condividi su " + platform));
+            startActivity(Intent.createChooser(share, "Condividi su " + platform));
         } catch (Exception e) {
-            toast("Errore condivisione: " + e.getMessage());
-            // Fallback: prova share generico se l'app specifica non funziona
+            share.setPackage(null);
             try {
-                Intent fallback = new Intent(Intent.ACTION_SEND);
-                fallback.setType("video/mp4");
-                fallback.putExtra(Intent.EXTRA_STREAM, contentUri);
-                fallback.putExtra(Intent.EXTRA_TEXT, shareText);
-                fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                startActivity(Intent.createChooser(fallback, "Condividi video (sistema)"));
+                startActivity(Intent.createChooser(share, "Condividi"));
             } catch (Exception e2) {
-                toast("Nessuna app per condividere video");
+                toast("Nessuna app per condividere");
             }
         }
     }

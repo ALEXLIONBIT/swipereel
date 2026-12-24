@@ -42,7 +42,7 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 
 ## Client PC (Linux e Windows)
 
-Lo swipe anche dal computer: video, voti con il motivo, schede trend, proposte, segnalazioni, preferiti e timer. Scarica il file dalle [release](https://github.com/ALEXLIONBIT/swipereel/releases):
+Lo swipe anche dal computer: video, voti con il motivo, schede trend, proposte, segnalazioni, preferiti, timer e condividi (📤 prepara l'HD, copia il testo, scarica il file e apre YouTube, Instagram o TikTok). Scarica il file dalle [release](https://github.com/ALEXLIONBIT/swipereel/releases):
 
 - **Windows:** `SwipeReel-windows-x64.exe`, doppio clic. Non è firmato: se Windows lo blocca, «Ulteriori informazioni» → «Esegui comunque».
 - **Linux:** `SwipeReel-linux-x64.tar.gz`, estrai ed esegui `./swipereel/install-linux.sh`.
