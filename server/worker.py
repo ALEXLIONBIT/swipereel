@@ -187,12 +187,17 @@ class Worker(threading.Thread):
             return self.make_photo(prop)            # la tua proposta chiede una foto/immagine
         if not prop and random.random() < s.cfg.get("photo_share", 0.3):       # ogni tanto una FOTO assurda invece del video
             return self.make_photo()
-        # niente video realistici con la faccia dell'utente: protagonista il cane o un personaggio inventato
+        # protagonista sei TU; ogni tanto il cane. Mai persone inventate al posto tuo.
         dog, mode = self.dog_mode(prop)
-        face = None
+        face = None if mode == "star" else random.choice(self.faces())      # la stessa foto per l'idea e per il video
+        desc = ""
+        if face:
+            try:
+                desc = agent.describe_face(s, face)
+            except Exception as e:
+                s.log(f"Descrizione della foto non riuscita: {e}")
         try:
-            idea = (agent.make_dog_idea(s, dog, prop) if mode == "star"
-                    else agent.make_gag_idea(s, prop, dog if mode == "cameo" else None))
+            idea = agent.make_dog_idea(s, dog, prop) if mode == "star" else agent.make_idea(s, prop, desc)
         except Exception:
             if prop:
                 s.finish_proposal(prop["id"], status="failed")
@@ -304,9 +309,9 @@ class Worker(threading.Thread):
         dog, mode = self.dog_mode(prop)
         if mode == "star":
             return self.make_dog_photo(dog, prop)
-        faces = []                                  # niente faccia dell'utente nelle foto
+        faces = self.faces()
         try:
-            idea = agent.make_photo_idea(s, prop, can_use_face=bool(faces), with_chars=False)
+            idea = agent.make_photo_idea(s, prop, can_use_face=bool(faces))
         except Exception:
             if prop:
                 s.finish_proposal(prop["id"], status="failed")
@@ -333,8 +338,6 @@ class Worker(threading.Thread):
             src = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
             if not src or not os.path.exists(src):
                 raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
-        if mode == "cameo":
-            src = self.dog_portrait(dog, idea["prompt"], small=True) or src
         out = os.path.join(VIDEOS, f"p_{int(time.time())}.png")
         shutil.copy(src, out)
         if idea.get("meme_text"):
@@ -367,14 +370,6 @@ class Worker(threading.Thread):
                             f"images/swipereel_{int(time.time())}"], capture_output=True, text=True, timeout=1200)
         out = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
         return out if out and os.path.exists(out) else ""
-
-    def gag_frame(self, idea):
-        """Primo fotogramma dei video col protagonista inventato; se serve, col cane di contorno."""
-        dog = self.store.get_character(idea["characters"][0]) if idea.get("characters") else None
-        if not dog:
-            return self.text_image(idea["scene"] + ", no dogs, no text, no signs, no letters, vertical photo, detailed") or None
-        idea["pet_lock"] = (" The small dog in the bottom right corner stays exactly the same dog, sitting and watching; never a second dog.")
-        return self.dog_portrait(dog, idea["scene"], small=True)
 
     def make_dog_photo(self, dog, prop=None):
         """Foto col cane vero: immagine nuova generata da H3 partendo dalla sua foto (dog_portrait), senza collage."""
@@ -571,8 +566,7 @@ class Worker(threading.Thread):
 
     def render(self, idea, face):
         cfg = self.store.cfg
-        start = (self.dog_frame(idea) if idea.get("dog_star") else self.gag_frame(idea) if idea.get("gag")
-                 else self.start_frame(idea, face))
+        start = self.dog_frame(idea) if idea.get("dog_star") else self.start_frame(idea, face)
         if not start:
             raise RuntimeError("fotogramma di partenza non composto")
         if not self.store.cfg["enabled"]:
@@ -591,17 +585,6 @@ class Worker(threading.Thread):
             res = self.run_long([PY, "-I", LONG, *(["--engine", "h3"] if cfg.get("engine", "h3") == "h3" else []), "--image", start,
                                  "--seconds", str(idea["seconds"]), "--width", str(cfg["width"]),
                                  "--height", str(cfg["height"]), "--audio", "keep", "--prompt", text, "--out", out], out)
-            if res:
-                res = self.mux_music(res, idea)
-                if idea.get("meme_text"):
-                    self.apply_meme_text(res, idea["meme_text"], "top")
-            return res
-        if idea.get("gag"):
-            text = ("Use the provided start image as the first frame. One single continuous shot, no cuts. No text, captions, signs or "
-                    "written letters anywhere." + idea.get("pet_lock", "") + " Timeline:\n[0s-5s] " + idea["clip1"] + "\n[5s-10s] " + idea["clip2"])
-            res = self.run_long([PY, "-I", LONG, *(["--engine", "h3"] if cfg.get("engine", "h3") == "h3" else []), "--image", start,
-                                 "--seconds", str(idea["seconds"]), "--width", str(cfg["width"]), "--height", str(cfg["height"]),
-                                 "--audio", "keep", "--prompt", text, "--out", out], out)
             if res:
                 res = self.mux_music(res, idea)
                 if idea.get("meme_text"):

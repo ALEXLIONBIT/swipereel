@@ -624,47 +624,6 @@ def make_dog_idea(store, dog, proposal=None):
     raise RuntimeError(f"Qwen non ha prodotto un'idea valida: {last}")
 
 
-GAG_SYSTEM = """You write ONE funny, very absurd 10-second vertical TikTok in current brainrot / trend style.
-The protagonist is INVENTED: an animal that is not a dog, an object come alive, a surreal creature, or an obviously adult made-up character (grey-bearded chef, old grandma in a wool coat...). Never the viewer, never a real or famous person, never children. Everyone fully clothed, family friendly. Change protagonist, place and format every time. No offices, no animals in suit and tie, nothing swallowing or sucking in anyone.
-Clear structure, one continuous shot: clip1 = 0-5 s setup and the absurd thing starts; clip2 = 5-10 s escalation, a reaction, one punchline.
-NEVER any written text, signs, captions, overlays, labels or speech bubbles inside the clips or the scene (the caption is added afterwards from meme_text).
-Reply with ONLY a JSON object: {"title": "short Italian title", "description": "one Italian sentence", "scene": "English description of the FIRST FRAME, 20-50 words: the protagonist and the place", "clip1": "English, 50-90 words, second by second, ending with 'Sound: ...'", "clip2": "English, 50-90 words, same shot, ending with 'Sound: ...'", "meme_text": "short Italian caption", "music_query": "Artist - Title of a real trending song, or empty"}"""
-
-
-def make_gag_idea(store, proposal=None, dog=None):
-    """Video senza il cane, o col cane solo di contorno (dog != None): il protagonista e' inventato."""
-    import trends
-    parts = ["Currently viral on TikTok:\n" + (trends.current(store) or "")[:1100],
-             "Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(20))]
-    if store.kv_get("profile"):
-        parts.append("What this viewer likes:\n" + store.kv_get("profile"))
-    if dog:
-        parts.append("The viewer's real dog sits still and small in the bottom right corner as a SIDE character that only watches. "
-                     "Do not put it in \"scene\"; in the clips call it \"the dog from the start image\". It is never the protagonist.")
-    else:
-        parts.append("There is NO dog anywhere in this video.")
-    if proposal:
-        parts.append("THE VIEWER REQUESTED THIS, make exactly this:\n" + proposal["text"])
-    last = None
-    for _ in range(3):
-        try:
-            raw = _chat(store.cfg, [{"role": "system", "content": GAG_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}], 1.0, 900)
-            d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
-            clip1, clip2 = _no_written(str(d["clip1"]).strip()), _no_written(str(d["clip2"]).strip())
-            scene = str(d["scene"]).strip()[:500]
-            if len(clip1) < 40 or len(clip2) < 40 or len(scene) < 20:
-                raise ValueError("prompt troppo corti")
-            return {"gag": True, "characters": [dog["id"]] if dog else [], "title": str(d.get("title") or "Gag")[:80],
-                    "description": str(d.get("description") or "")[:300], "why": "", "scene": scene,
-                    "tags": ["trend", "dog"] if dog else ["trend"], "meme_text": _meme_text(d.get("meme_text")),
-                    "meme_position": "top", "music_track": "", "music_query": str(d.get("music_query") or "")[:160],
-                    "music_start": 0, "sfx_track": "", "sfx_query": "", "sfx_at": 0.0, "sfx_volume": 0.7,
-                    "clip1": clip1, "clip2": clip2, "extra": [], "seconds": 10}
-        except Exception as e:
-            last = e
-    raise RuntimeError(f"Qwen non ha prodotto un'idea valida: {last}")
-
-
 def make_idea(store, proposal=None, face_desc=""):
     """proposal = dict(text, reference) di una proposta dell'utente: ha la precedenza sull'invenzione libera."""
     import trends
