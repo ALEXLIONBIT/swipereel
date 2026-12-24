@@ -37,7 +37,9 @@ def check(path, cfg=None):
     imgs = [base64.b64encode(open(f, "rb").read()).decode() for f in fr]
     body = {"model": MODEL, "stream": False, "think": False, "keep_alive": os.environ.get("NSFW_KEEP", 0),
             "messages": [{"role": "user", "content": ASK, "images": imgs}],
-            "options": {"temperature": 0.0, "num_predict": 120, "num_ctx": 4096}}
+            # Ollama da solo mette tutti i livelli sulla GPU da 12 GB e va in "CUDA out of memory" (errore 500): ne metto meno
+            "options": {"temperature": 0.0, "num_predict": 120, "num_ctx": 4096,
+                        "num_gpu": int((cfg or {}).get("vision_gpu_layers", 18))}}
     req = urllib.request.Request(url + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
     txt = ""
     for attempt in range(6):                    # a volte Ollama risponde 500 mentre carica il modello: riprovo

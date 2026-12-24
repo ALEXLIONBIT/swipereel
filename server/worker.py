@@ -5,7 +5,7 @@ import agent
 import music
 import nsfw
 import trends
-from store import FACES, VIDEOS
+from store import FACES, VIDEOS, CHARACTERS
 
 LTX_TOOLS = os.path.expanduser(os.environ.get("LTX_TOOLS", "~/ltx-tools"))
 LONG = os.path.join(LTX_TOOLS, "long_video.py")             # gestisce da solo coda GPU, VRAM, ComfyUI
@@ -37,6 +37,21 @@ def closing(idea):
 FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 
 
+def timer_wants(timer, now=None):
+    """Acceso (True) o spento (False) secondo il timer; None se il timer e' disattivato. Vale anche a cavallo di mezzanotte."""
+    if not timer.get("on"):
+        return None
+    t, start, stop = time.strftime("%H:%M", time.localtime(now)), timer["start"], timer["stop"]
+    return start <= t < stop if start < stop else (t >= start or t < stop)
+
+
+def timer_next(timer, now=None):
+    want = timer_wants(timer, now)
+    if want is None:
+        return ""
+    return f"si spegne alle {timer['stop']}" if want else f"si accende alle {timer['start']}"
+
+
 class Worker(threading.Thread):
     def __init__(self, store):
         super().__init__(daemon=True, name="worker")
@@ -44,6 +59,40 @@ class Worker(threading.Thread):
         self.state = {"phase": "spento", "detail": "", "progress": 0, "since": time.time()}
         self.proc = None
         self.errors = 0
+        self.timer_lock = threading.Lock()
+
+    # -- timer di accensione/spegnimento -----------------------------------------------
+    def set_timer(self, timer):
+        """Salva il timer senza cambiare subito l'interruttore: scatta al prossimo orario."""
+        with self.timer_lock:
+            want = timer_wants(timer)
+            self.store.kv_set("timer_state", "" if want is None else "on" if want else "off")
+            self.store.cfg["timer"] = timer
+            self.store.save_cfg()
+
+    def timer_step(self, now=None):
+        """Scatta solo quando si entra o si esce dall'orario: tra uno scatto e l'altro comanda l'interruttore."""
+        s = self.store
+        with self.timer_lock:
+            want = timer_wants(s.cfg["timer"], now)
+            if want is None:
+                return
+            state = "on" if want else "off"
+            if s.kv_get("timer_state") == state:      # salvato su disco: recupera lo scatto perso a PC spento
+                return
+            s.kv_set("timer_state", state)
+            if s.cfg["enabled"] != want:
+                s.cfg["enabled"] = want
+                s.save_cfg()
+                s.log("⏰ Timer: agente " + ("ACCESO" if want else "SPENTO"))
+
+    def timer_loop(self):
+        while True:                                    # thread a parte: deve scattare anche mentre genera un video
+            try:
+                self.timer_step()
+            except Exception as e:
+                self.store.log(f"Timer: {e}")
+            time.sleep(5)
 
     # -- stato visibile a PC e telefono -------------------------------------------------
     def set(self, phase, detail="", progress=0):
@@ -62,6 +111,7 @@ class Worker(threading.Thread):
     # -- ciclo ----------------------------------------------------------------------------
     def run(self):
         self.store.log("Worker avviato")
+        threading.Thread(target=self.timer_loop, daemon=True).start()
         while True:
             try:
                 self.tick()
@@ -133,14 +183,12 @@ class Worker(threading.Thread):
             return self.make_photo(prop)            # la tua proposta chiede una foto/immagine
         if not prop and random.random() < s.cfg.get("photo_share", 0.3):       # ogni tanto una FOTO assurda invece del video
             return self.make_photo()
-        face = random.choice(self.faces())      # la stessa foto per l'idea e per il video
+        # niente video realistici con la faccia dell'utente: protagonista il cane o un personaggio inventato
+        dog, mode = self.dog_mode(prop)
+        face = None
         try:
-            desc = agent.describe_face(s, face)
-        except Exception as e:
-            desc = ""
-            s.log(f"Descrizione della foto non riuscita: {e}")
-        try:
-            idea = agent.make_idea(s, prop, desc)
+            idea = (agent.make_dog_idea(s, dog, prop) if mode == "star"
+                    else agent.make_gag_idea(s, prop, dog if mode == "cameo" else None))
         except Exception:
             if prop:
                 s.finish_proposal(prop["id"], status="failed")
@@ -249,9 +297,12 @@ class Worker(threading.Thread):
         Con 'with_me' la TUA testa viene incollata sopra lo sfondo assurdo, come nel fotogramma di partenza dei video.
         Bozza ora, HD solo se ti piace."""
         s = self.store
-        faces = self.faces()
+        dog, mode = self.dog_mode(prop)
+        if mode == "star":
+            return self.make_dog_photo(dog, prop)
+        faces = []                                  # niente faccia dell'utente nelle foto
         try:
-            idea = agent.make_photo_idea(s, prop, can_use_face=bool(faces))
+            idea = agent.make_photo_idea(s, prop, can_use_face=bool(faces), with_chars=False)
         except Exception:
             if prop:
                 s.finish_proposal(prop["id"], status="failed")
@@ -278,6 +329,8 @@ class Worker(threading.Thread):
             src = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
             if not src or not os.path.exists(src):
                 raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
+        if mode == "cameo":
+            src = self.dog_portrait(dog, idea["prompt"], small=True) or src
         out = os.path.join(VIDEOS, f"p_{int(time.time())}.png")
         shutil.copy(src, out)
         if idea.get("meme_text"):
@@ -285,6 +338,64 @@ class Worker(threading.Thread):
         if self.nsfw_blocked(out, idea["title"], prop):
             return
         vid = s.add_video(idea["title"], idea["description"], idea["tags"], idea["prompt"], "", out, kind="photo", plan=idea)
+        if prop:
+            s.finish_proposal(prop["id"], vid)
+        s.log(f"Foto #{vid} pronta: {idea['title']}")
+        s.think("video", f"Foto pronta: {idea['title']}", "È in coda sul telefono, aspetta il tuo giudizio.")
+        self.errors = 0
+
+    def dog_mode(self, prop=None):
+        """(cane, "star" | "cameo" | "none"): il cane non deve stare in tutti i video e le foto."""
+        s = self.store
+        dog = next((c for c in s.characters() if c.get("photo") and re.search(r"\bcane\b", c["name"], re.I)), None)
+        if not dog:
+            return None, "none"
+        if prop:            # una tua proposta: il cane c'e' solo se lo nomini
+            t = prop["text"].lower()
+            if not re.search(r"\b(cane|cagnolino|cagnetto|doggy|dog)\b", t) or re.search(r"senza (il |un )?(mio )?cane", t):
+                return dog, "none"
+            return dog, "cameo" if re.search(r"secondari|sullo sfondo", t) else "star"
+        r, star = random.random(), s.cfg.get("dog_share", 0.3)
+        return dog, "star" if r < star else "cameo" if r < star + s.cfg.get("dog_cameo", 0.25) else "none"
+
+    def text_image(self, prompt):
+        r = subprocess.run([MAKE_IMAGE, "--prompt", prompt, "--ratio", "9:16", "--no-upscale", "--prefix",
+                            f"images/swipereel_{int(time.time())}"], capture_output=True, text=True, timeout=1200)
+        out = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
+        return out if out and os.path.exists(out) else ""
+
+    def gag_frame(self, idea):
+        """Primo fotogramma dei video col protagonista inventato; se serve, col cane di contorno."""
+        dog = self.store.get_character(idea["characters"][0]) if idea.get("characters") else None
+        if not dog:
+            return self.text_image(idea["scene"] + ", no dogs, no text, no signs, no letters, vertical photo, detailed") or None
+        idea["pet_lock"] = (" The small dog in the bottom right corner stays exactly the same dog, sitting and watching; never a second dog.")
+        return self.dog_portrait(dog, idea["scene"], small=True)
+
+    def make_dog_photo(self, dog, prop=None):
+        """Foto col cane vero: immagine nuova generata da H3 partendo dalla sua foto (dog_portrait), senza collage."""
+        s = self.store
+        try:
+            idea = agent.make_dog_idea(s, dog, prop)
+            s.log(f"Foto: {idea['title']}")
+            if not s.cfg["enabled"]:
+                return
+            self.set("video", "Genero la foto...", 30)
+            frame = self.dog_frame(idea)
+            if not frame:
+                raise RuntimeError("fotogramma del cane non composto")
+            prompt, src = idea["scene"], frame
+        except Exception:
+            if prop:
+                s.finish_proposal(prop["id"], status="failed")
+            raise
+        out = os.path.join(VIDEOS, f"p_{int(time.time())}.png")
+        shutil.copy(src, out)
+        if idea.get("meme_text"):
+            self.apply_meme_text(out, idea["meme_text"], "top")
+        if self.nsfw_blocked(out, idea["title"], prop):
+            return
+        vid = s.add_video(idea["title"], idea["description"], idea["tags"], prompt, "", out, kind="photo", plan=idea)
         if prop:
             s.finish_proposal(prop["id"], vid)
         s.log(f"Foto #{vid} pronta: {idea['title']}")
@@ -324,6 +435,59 @@ class Worker(threading.Thread):
             os.remove(src)
         s.log(f"HD pronto #{v['id']}: {v['title']}")
 
+    def pet_cutouts(self, idea):
+        """Ritagli (dalla foto vera) dei personaggi secondari scelti per la gag."""
+        out = []
+        for cid in idea.get("characters", [])[:1]:
+            c = self.store.get_character(cid) or {}
+            src = os.path.join(CHARACTERS, c.get("photo") or "-")
+            if not os.path.isfile(src):
+                continue
+            cut = os.path.join(CUTS, os.path.splitext(c["photo"])[0] + ".png")
+            try:
+                os.makedirs(CUTS, exist_ok=True)
+                if not os.path.exists(cut):
+                    subprocess.run([PY, "-I", COMPOSE, "subject", src, cut], check=True, capture_output=True, timeout=900)
+                out.append((c, cut))
+            except Exception as e:
+                self.store.log(f"Ritaglio di {c.get('name')} non riuscito: {e}")
+        return out
+
+    def dog_portrait(self, dog, scene, outfit="", small=False):
+        """Immagine nuova col cane vero, senza ritagli ne' collage: H3 parte dalla sua foto e cambia la scena attorno,
+        poi tengo l'ultimo fotogramma. Provato il 23/12: a inquadratura ferma il cane resta lui."""
+        photo = os.path.join(CHARACTERS, dog.get("photo") or "-")
+        if not os.path.isfile(photo):
+            return None
+        os.makedirs(CUTS, exist_ok=True)
+        ref = os.path.join(CUTS, os.path.splitext(dog["photo"])[0] + "_ref.png")     # ritaglio verticale sul cane
+        if not os.path.exists(ref):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", photo, "-vf",
+                            "scale=576:1024:force_original_aspect_ratio=increase,crop=576:1024", ref], check=True, timeout=120)
+        stem = os.path.join(CUTS, f"start_{int(time.time())}")
+        framing = ("The camera pulls back until the dog is small in the bottom right corner, and behind it appears: " + scene
+                   if small else "The dog and the camera stay still, same close-up framing; only the background changes into: " + scene)
+        prompt = ("Use the provided start image as the first frame: a real dog. Keep this EXACT same dog: " +
+                  (dog.get("description") or "") + ". No new spots or patches, blank harness with no letters, no text anywhere. " +
+                  framing + ". Bright soft light on the fur." + (" The dog now wears " + outfit + ", eyes fully visible." if outfit else ""))
+        clip = stem + ".mp4"
+        res = self.run_long([PY, "-I", LONG, "--engine", "h3", "--image", ref, "--seconds", "5", "--width", "576", "--height", "1024",
+                             "--audio", "keep", "--prompt", prompt, "--out", clip], clip)
+        if not res:
+            return None
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-sseof", "-0.3", "-i", res, "-frames:v", "1", stem + ".png"], check=True, timeout=120)
+        os.remove(res)
+        return stem + ".png"
+
+    def dog_frame(self, idea):
+        """Primo fotogramma dei video (e foto) col cane protagonista."""
+        dog = self.store.get_character(idea["characters"][0]) if idea.get("characters") else None
+        if not dog:
+            return None
+        idea["pet_lock"] = (" The dog stays EXACTLY the same dog in every moment (" + (dog.get("description") or "") +
+                            "); never a different dog, never two dogs.")
+        return self.dog_portrait(dog, idea["scene"], idea.get("outfit", ""))
+
     def start_frame(self, idea, face):
         """Fotogramma di partenza: la TUA testa (ritagliata dal muro della foto) sopra l'ambiente della gag, senza
         vestiti ne' sfondo originali. Cosi' LTX parte gia' nella scena giusta e la faccia resta la tua.
@@ -343,22 +507,34 @@ class Worker(threading.Thread):
                         os.remove(cut)
                     raise RuntimeError(f"ritaglio non affidabile ({r.stderr.strip()[-80:] or frac})")
             self.set("idea", "Genero lo sfondo della scena...")
+            photo = idea.get("mode") == "photo"
+            pets = self.pet_cutouts(idea)
+            if pets:      # il cane viene incollato dalla foto vera: lo sfondo non deve disegnarne un altro
+                scene = ", ".join(p for p in scene.split(",") if not re.search(r"\b(dogs?|pupp(y|ies)|cane)\b", p, re.I)) or "colorful absurd place"
             prefix = f"images/swipereel_{int(time.time())}"
-            if idea.get("characters"):
-                scene_prompt = (scene + ", include only the secondary characters described above, no other people, no hands, "
-                                "no phone, vertical photo, natural light, shallow depth of field, detailed")
+            if pets:
+                extra = ", no dogs, no people, no hands, no phone"
+            elif idea.get("characters"):
+                extra = ", include the secondary characters, no other people, no hands, no phone"
             else:
-                scene_prompt = (scene + (", empty room with nobody in it" if re.search(r"room|kitchen|office|shop|store|bath|class|studio|garage|lab|bar\b|house|hall", scene, re.I)
-                                         else ", empty place with nobody in it") + ", no people, no hands, no phone, vertical photo, natural light, "
-                                "shallow depth of field, detailed")
+                extra = ", no people, no hands, no phone"
+            if photo:
+                extra += ", the funny subject is big and placed in the upper third of the frame"
+            elif not idea.get("characters") and re.search(r"room|kitchen|office|shop|store|bath|class|studio|garage|lab|bar\b|house|hall", scene, re.I):
+                extra += ", empty room"
+            scene_prompt = scene + extra + ", no text, no signs, no letters, vertical photo, natural light, shallow depth of field, detailed"
             r = subprocess.run([MAKE_IMAGE, "--prompt", scene_prompt, "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
                                capture_output=True, text=True, timeout=1200)
             bg = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
             if not bg or not os.path.exists(bg):
                 raise RuntimeError("sfondo non generato")
             out = os.path.join(CUTS, f"start_{int(time.time())}.png")
-            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, ("none" if self.store.cfg.get("engine", "h3") == "h3" else ",".join(str(c) for c in idea.get("torso", (40, 40, 50)))), idea.get("mode", "video")],
+            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, ("none" if self.store.cfg.get("engine", "h3") == "h3" else ",".join(str(c) for c in idea.get("torso", (40, 40, 50)))), ("photo2" if photo and pets else idea.get("mode", "video"))],
                            check=True, capture_output=True, timeout=120)
+            for c, cut_pet in pets:
+                subprocess.run([PY, "-I", COMPOSE, "add", out, cut_pet, out], check=True, capture_output=True, timeout=120)
+                idea["pet_lock"] = (" The dog in the first frame stays EXACTLY the same dog in every moment (" +
+                                    (c.get("description") or "same coat, markings and harness") + "); never a different dog, never two dogs.")
             s.think("scena", "Preparo il fotogramma di partenza", f"Ambiente: {scene}\nLa tua testa è ritagliata dal muro della foto "
                     "e messa sopra l'ambiente, con un busto sagomato del colore del vestito scelto: così il video parte con un corpo vero.")
             return out
@@ -368,21 +544,49 @@ class Worker(threading.Thread):
 
     def render(self, idea, face):
         cfg = self.store.cfg
-        start = self.start_frame(idea, face)
+        start = (self.dog_frame(idea) if idea.get("dog_star") else self.gag_frame(idea) if idea.get("gag")
+                 else self.start_frame(idea, face))
+        if not start:
+            raise RuntimeError("fotogramma di partenza non composto")
         if not self.store.cfg["enabled"]:
             return None
         self.store.think("render", "Passo a MiniMax H3: genero il video" if cfg.get("engine", "h3") == "h3" else "Passo a LTX: genero il video",
-                         f"Foto usata: {os.path.basename(face)}{' (composta con la scena)' if start != face else ''}\nDurata: {idea['seconds']} s, {cfg['width']}x{cfg['height']}. "
+                         f"Foto usata: {os.path.basename(face or start)}{' (composta con la scena)' if start != face else ''}\nDurata: {idea['seconds']} s, {cfg['width']}x{cfg['height']}. "
                          "Scarico Qwen dalla GPU e accendo ComfyUI.")
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
         clips = [idea["clip1"], idea["clip2"]] + list(idea["extra"])
+        if idea.get("dog_star"):
+            # parte dal ritratto generato (dog_portrait) e si muove: niente ultimo fotogramma fisso
+            said = (' At about 6 seconds the dog looks into the camera and says out loud, in a clear cute cheerful voice: "' +
+                    idea["speech"] + '", its mouth moving in sync with the words.') if idea.get("speech") else ""
+            text = ("Use the provided start image as the first frame. One single continuous shot, no cuts. No people." + idea.get("pet_lock", "") + said +
+                    " No text, captions, signs or written letters anywhere. Timeline:\n[0s-5s] " + idea["clip1"] + "\n[5s-10s] " + idea["clip2"])
+            res = self.run_long([PY, "-I", LONG, *(["--engine", "h3"] if cfg.get("engine", "h3") == "h3" else []), "--image", start,
+                                 "--seconds", str(idea["seconds"]), "--width", str(cfg["width"]),
+                                 "--height", str(cfg["height"]), "--audio", "keep", "--prompt", text, "--out", out], out)
+            if res:
+                res = self.mux_music(res, idea)
+                if idea.get("meme_text"):
+                    self.apply_meme_text(res, idea["meme_text"], "top")
+            return res
+        if idea.get("gag"):
+            text = ("Use the provided start image as the first frame. One single continuous shot, no cuts. No text, captions, signs or "
+                    "written letters anywhere." + idea.get("pet_lock", "") + " Timeline:\n[0s-5s] " + idea["clip1"] + "\n[5s-10s] " + idea["clip2"])
+            res = self.run_long([PY, "-I", LONG, *(["--engine", "h3"] if cfg.get("engine", "h3") == "h3" else []), "--image", start,
+                                 "--seconds", str(idea["seconds"]), "--width", str(cfg["width"]), "--height", str(cfg["height"]),
+                                 "--audio", "keep", "--prompt", text, "--out", out], out)
+            if res:
+                res = self.mux_music(res, idea)
+                if idea.get("meme_text"):
+                    self.apply_meme_text(res, idea["meme_text"], "top")
+            return res
         if cfg.get("engine", "h3") == "h3":
             # MiniMax H3 fa fino a 15 s in un colpo solo: raggruppo le scene da 5 s a blocchi di 3 in un unico copione a tempi
             blocks = []
             for i in range(0, len(clips), 3):
                 grp = clips[i:i + 3]
                 blocks.append("Timeline (the same person from the start image throughout, consistent face and hair):\n" + "\n".join(
-                    f"[{5 * k}s-{5 * (k + 1)}s] {c}" for k, c in enumerate(grp)) + closing(idea) + ID_LOCK)
+                    f"[{5 * k}s-{5 * (k + 1)}s] {c}" for k, c in enumerate(grp)) + closing(idea) + ID_LOCK + idea.get("pet_lock", ""))
             cmd = [PY, "-I", LONG, "--engine", "h3", "--image", start, "--seconds", str(idea["seconds"]),
                    "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
                    "--prompt", "Use the provided start image as the first frame. " + blocks[0],
@@ -390,9 +594,9 @@ class Worker(threading.Thread):
         else:
             cmd = [PY, "-I", LONG, "--image", start, "--seconds", str(idea["seconds"]),
                    "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
-                   "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + closing(idea) + ID_LOCK,
+                   "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + closing(idea) + ID_LOCK + idea.get("pet_lock", ""),
                    *[a for c in clips[1:]
-                     for a in ("--part", "Continue seamlessly from the previous shot. " + c + closing(idea) + ID_LOCK)], "--out", out]
+                     for a in ("--part", "Continue seamlessly from the previous shot. " + c + closing(idea) + ID_LOCK + idea.get("pet_lock", ""))], "--out", out]
         res = self.run_long(cmd, out)
         if res and start != face:
             # H3 parte dal collage con la faccia ritagliata (piatta) e la trasforma in volto generato solo dopo ~0.8-1 s
@@ -404,7 +608,7 @@ class Worker(threading.Thread):
         return res
 
     def mux_music(self, path, idea):
-        """Sostituisce l'audio generato con la canzone VERA scelta (dalla libreria o scaricata dalla ricerca YouTube)."""
+        """Aggiunge la canzone VERA sotto l'audio generato, abbassandola quando nel video si sente qualcosa."""
         track, query = idea.get("music_track") or "", idea.get("music_query") or ""
         if not track and not query:
             return path
@@ -428,9 +632,15 @@ class Worker(threading.Thread):
             start = 0.0
         fade = max(0.3, dur - 0.7)
         tmp = path + ".music.mp4"
+        fades = f"afade=t=in:st=0:d=0.2,afade=t=out:st={fade:.2f}:d=0.7"
+        has_audio = bool(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                                         "-of", "csv=p=0", path], capture_output=True, text=True).stdout.strip())
+        graph = (f"[0:a]aresample=48000,asplit=2[voce][chiave];[1:a]aresample=48000,volume=0.3,{fades}[m];"
+                 "[m][chiave]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[sotto];"
+                 "[voce][sotto]amix=inputs=2:duration=first:normalize=0[a]") if has_audio else f"[1:a]{fades}[a]"
         cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-stream_loop", "-1", "-ss", f"{start:.2f}", "-i", src,
-               "-map", "0:v:0", "-map", "1:a:0", "-t", f"{dur:.2f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-               "-af", f"afade=t=in:st=0:d=0.2,afade=t=out:st={fade:.2f}:d=0.7", "-movflags", "+faststart", tmp]
+               "-filter_complex", graph, "-map", "0:v:0", "-map", "[a]", "-t", f"{dur:.2f}", "-c:v", "copy",
+               "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 10000:
             os.replace(tmp, path)

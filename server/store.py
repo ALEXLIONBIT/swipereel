@@ -15,6 +15,8 @@ DEFAULTS = {
     "token": "",
     "model": "coffeemeist3r/qwen4-35b-iq2xxs:latest",
     "ollama_url": "http://127.0.0.1:11434",
+    "dog_share": 0.3,         # quota di video/foto col cane protagonista
+    "dog_cameo": 0.25,        # quota col cane solo di contorno (il resto: senza cane)
     "photo_share": 0.3,       # quota di FOTO assurde (0 = solo video, 1 = solo foto)
     "engine": "h3",           # motore dei video: h3 (MiniMax H3) oppure ltx
     "max_queue": 1000,         # il worker si mette in pausa con tanti video non ancora giudicati
@@ -24,6 +26,7 @@ DEFAULTS = {
     "height": 1024,
     "notes": "",              # indicazioni libere dell'utente per l'agente (temi, cose da evitare)
     "port": 8787,
+    "timer": {"on": False, "start": "09:00", "stop": "23:00"},   # accensione/spegnimento automatico dell'agente
     "vision_model": "qwen3-vl:30b-a3b",   # descrive la tua foto (capelli, vestiti, sfondo) per tenere l'identita'
     "trends_manual": "",      # trend scritti a mano (balletti, suoni, formati) che l'agente deve tenere d'occhio
     "search_url": "",         # opzionale: istanza SearXNG tua, es. http://127.0.0.1:8888 (ricerca web dei trend)

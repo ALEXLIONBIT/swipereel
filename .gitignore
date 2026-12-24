@@ -7,3 +7,6 @@ __pycache__/
 local.properties
 *.apk
 *.part
+client/bin/
+client/obj/
+client/dist/

@@ -12,7 +12,7 @@ import sfx
 import stt
 import trends
 from store import CHARACTERS, DATA, FACES, LIKED, ROOT, Store
-from worker import Worker
+from worker import Worker, timer_next
 
 store = Store()
 worker = Worker(store)
@@ -78,7 +78,7 @@ def check(request: Request):
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    if request.url.path == "/logo.svg":
+    if request.url.path in ("/logo.svg", "/client"):     # pagina senza dati: il codice lo chiede lei per le API
         return await call_next(request)
     try:
         check(request)
@@ -105,12 +105,18 @@ def logo():
     return FileResponse(os.path.join(ROOT, "assets", "logo.svg"), media_type="image/svg+xml")
 
 
+@app.get("/client")
+def client_page():
+    """Lo swipe da PC (client Linux/Windows in client/)."""
+    return FileResponse(os.path.join(ROOT, "server", "web", "client.html"))
+
+
 # --- stato e comandi ------------------------------------------------------------------------------------
 @app.get("/api/status")
 def status():
     c = store.cfg
     ts = next((i["ip"] for i in lan_ips() if i["iface"].startswith("tailscale")), "")
-    return {"ts": f"{ts}:{c['port']}" if ts else "", "enabled": c["enabled"], "state": worker.state, "pending": store.count("pending"),
+    return {"ts": f"{ts}:{c['port']}" if ts else "", "enabled": c["enabled"], "timer": timer_next(c["timer"]), "state": worker.state, "pending": store.count("pending"),
             "liked": store.count("liked"), "disliked": store.count("disliked"), "max_queue": c["max_queue"],
             "faces": len(worker.faces()), "free_gb": round(shutil.disk_usage(DATA).free / 2**30, 1),
             "profile": store.kv_get("profile", ""), "log": store.recent_log(12)}
@@ -122,6 +128,22 @@ async def set_enabled(request: Request):
     store.save_cfg()
     store.log("Agente " + ("ACCESO" if store.cfg["enabled"] else "SPENTO"))
     return {"enabled": store.cfg["enabled"]}
+
+
+@app.get("/api/timer")
+def get_timer():
+    return {**store.cfg["timer"], "next": timer_next(store.cfg["timer"])}
+
+
+@app.post("/api/timer")
+async def set_timer(request: Request):
+    body = await request.json()
+    t = {"on": bool(body.get("on")), "start": str(body.get("start", "")), "stop": str(body.get("stop", ""))}
+    if not all(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t[k]) for k in ("start", "stop")) or t["start"] == t["stop"]:
+        raise HTTPException(400, "servono due orari diversi, es. 09:00 e 23:00")
+    worker.set_timer(t)
+    store.log(f"⏰ Timer {t['start']}-{t['stop']}" if t["on"] else "⏰ Timer disattivato")
+    return get_timer()
 
 
 EDITABLE = {"max_queue": int, "seconds": int, "width": int, "height": int, "notes": str, "model": str,

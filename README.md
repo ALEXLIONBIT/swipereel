@@ -40,6 +40,17 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 - **📡 Scelta del server al primo avvio**: l'app cerca da sola i server SwipeReel sulla stessa rete (UDP broadcast, porta 8788), te li elenca e ti fa scegliere a quale collegarti; in alternativa inserisci indirizzo e codice a mano o scansioni il QR. Non si collega più da sola senza scelta.
 - **Pannello PC** su `http://localhost:8787`: foto del viso, persone secondarie, interruttore, stato, impostazioni, QR per collegare il telefono, cosa ha imparato l'agente.
 
+## Client PC (Linux e Windows)
+
+Lo swipe anche dal computer: video, voti con il motivo, schede trend, proposte, segnalazioni, preferiti e timer. Scarica il file dalle [release](https://github.com/ALEXLIONBIT/swipereel/releases):
+
+- **Windows:** `SwipeReel-windows-x64.exe`, doppio clic. Non è firmato: se Windows lo blocca, «Ulteriori informazioni» → «Esegui comunque».
+- **Linux:** `SwipeReel-linux-x64.tar.gz`, estrai ed esegui `./swipereel/install-linux.sh`.
+
+Il programma trova il PC con SwipeReel sulla rete (o usa `SwipeReel indirizzo:porta`; `--reset` lo dimentica) e apre la pagina `http://PC:8787/client` in una finestra di Edge, Chrome o Chromium. La prima volta da un altro PC chiede il codice della Dashboard. Comandi: → mi piace, ← non mi piace, ↓ ↑ scorri, spazio pausa. Per compilarlo: `client/build.sh` (.NET SDK 10).
+
+**⏰ Timer:** in Impostazioni (app) o con ⏰ (client) scegli a che ora l'agente si accende e si spegne.
+
 ## Requisiti
 
 | Cosa | Note |

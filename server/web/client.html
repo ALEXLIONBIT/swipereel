@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SwipeReel</title><link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+:root{--bg:#0f1115;--card:#181b22;--line:#262b36;--tx:#e8eaf0;--mut:#8b93a7;--ok:#3ddc84;--bad:#ff5d6c;--acc:#7c5cff}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,sans-serif;overflow:hidden}
+button{background:var(--line);color:var(--tx);border:0;border-radius:10px;padding:9px 12px;font:inherit;cursor:pointer}
+button.acc{background:var(--acc);color:#fff}button.on{outline:2px solid var(--ok)}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line)}
+#status{flex:1;min-width:160px;color:var(--mut);font-size:13px}
+#agent{font-weight:700;color:var(--bad)}#agent.on{color:var(--ok)}
+main{flex:1;min-height:0;display:flex;justify-content:center;align-items:center;padding:10px}
+#card{position:relative;height:100%;aspect-ratio:9/16;max-width:100%;background:#000;border-radius:18px;overflow:hidden;cursor:grab;user-select:none;touch-action:none}
+#card video,#card img{width:100%;height:100%;object-fit:contain;pointer-events:none}
+#trend{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;text-align:center;padding:28px;background:linear-gradient(135deg,#2b1a66,#7c5cff,#e0408a)}
+#trend b{font-size:26px}#trend .ico{font-size:54px}
+#cap{position:absolute;left:0;right:0;bottom:0;padding:34px 16px 14px;background:linear-gradient(transparent,#000d);pointer-events:none}
+#cap b{display:block;font-size:17px}#cap span{font-size:13px;color:#d5d8e2}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--mut)}
+#stamp{position:absolute;top:18px;left:0;right:0;text-align:center;font-size:42px;pointer-events:none}
+footer{display:flex;justify-content:center;gap:12px;padding:0 10px 8px}
+footer button{font-size:22px;min-width:64px}
+#hint{text-align:center;color:var(--mut);font-size:12px;padding-bottom:6px}
+#reason{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;width:min(520px,96vw);background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;z-index:3}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.chips button{font-size:13px;padding:5px 10px}.chips button.on{background:var(--acc)}
+dialog{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:16px;width:min(620px,94vw);max-height:90vh;padding:16px}
+dialog::backdrop{background:#000a}
+dialog h2{margin:0 0 10px;font-size:18px}
+input,textarea{background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:9px;font:inherit}
+input[type=text],textarea{width:100%}textarea{min-height:90px}
+.end{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.grid img{width:100%;aspect-ratio:9/16;background:var(--bg);object-fit:cover;border-radius:10px;cursor:pointer}
+.th{border-bottom:1px solid var(--line);padding:8px 0;white-space:pre-wrap}.mut{color:var(--mut);font-size:13px}
+[hidden]{display:none!important}
+</style></head><body>
+<header>
+ <button id="agent">Agente OFF</button><span id="status">Collego…</span>
+ <button id="speed" title="Modalità veloce: non chiede il motivo">⚡</button>
+ <button id="bProp" title="Proponi un video o una foto">💡</button>
+ <button id="bRep" title="Segnala un problema">🚩</button>
+ <button id="bLiked" title="Preferiti">❤️</button>
+ <button id="bTimer" title="Timer dell'agente">⏰</button>
+ <button id="bThink" title="Cosa pensa l'agente">🧠</button>
+ <button id="bDash" title="Dashboard del PC">⚙️</button>
+</header>
+<main><div id="card">
+ <div id="empty">Nessun video da giudicare.<br>Accendi l'agente.</div>
+ <video id="vid" loop playsinline hidden></video>
+ <img id="pic" alt="" hidden>
+ <div id="trend" hidden><span class="ico" id="tIco"></span><b id="tTitle"></b><p id="tDesc"></p><p>Ti piace?</p></div>
+ <div id="cap"><b id="cTitle"></b><span id="cDesc"></span></div>
+ <div id="stamp"></div>
+</div></main>
+<footer>
+ <button id="down" title="Non mi piace (←)">👎</button><button id="back" title="Indietro (↑)">⬆</button>
+ <button id="next" title="Avanti senza votare (↓)">⬇</button><button id="up" title="Mi piace (→)">👍</button>
+</footer>
+<div id="hint">→ mi piace · ← non mi piace · ↓ ↑ scorri · spazio pausa · M audio</div>
+
+<div id="reason" hidden>
+ <b id="rHead"></b><div class="chips" id="chips"></div>
+ <input type="text" id="rText" placeholder="Perché? (facoltativo)">
+ <div class="end"><button id="rSkip">Salta</button><button class="acc" id="rSave">Salva</button></div>
+</div>
+<dialog id="dlg"><h2 id="dTitle"></h2><div id="dBody"></div><div class="end" id="dEnd"></div></dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+const hash=new URLSearchParams(location.hash.slice(1));
+let TOK=hash.get('t')||new URLSearchParams(location.search).get('t')||localStorage.getItem('sr_tok')||'';
+if(TOK)localStorage.setItem('sr_tok',TOK);
+if(location.hash||location.search)history.replaceState(null,'','/client');
+const au=u=>TOK?u+(u.includes('?')?'&':'?')+'t='+encodeURIComponent(TOK):u;
+
+async function api(path,opts={}){
+ const h=new Headers(opts.headers||{});if(TOK)h.set('X-Token',TOK);
+ const r=await fetch('/api'+path,{...opts,headers:h});
+ if(r.status===401){askCode();throw new Error('Codice non valido')}
+ const j=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error(j.detail||('Errore '+r.status));
+ return j;
+}
+const post=(p,b)=>api(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+const form=(p,o)=>{const f=new FormData();for(const k in o)f.append(k,o[k]);return api(p,{method:'POST',body:f})};
+
+// I testi arrivano dall'AI e dal web: si scrivono sempre come testo, mai come HTML.
+function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
+function toast(msg){$('status').textContent='⚠️ '+msg}
+
+function dialog(title,body,buttons=[]){
+ $('dTitle').textContent=title;$('dBody').replaceChildren(...body);
+ $('dEnd').replaceChildren(...buttons,el('button',{textContent:'Chiudi',onclick:()=>$('dlg').close()}));
+ if(!$('dlg').open)$('dlg').showModal();
+ $('dlg').scrollTop=0;                  // il focus sul tasto in fondo la aprirebbe già scorsa giù
+}
+$('dlg').addEventListener('close',()=>{
+ if($('dlg').open)return;                 // l'evento può arrivare dopo che si è già aperta la finestra successiva
+ $('dBody').replaceChildren();$('vid').play().catch(()=>{});
+});
+
+function askCode(){
+ if($('dlg').open)return;
+ const inp=el('input',{type:'text',placeholder:'Codice'});
+ dialog('Codice di collegamento',[el('p',{className:'mut',textContent:'Lo trovi sulla Dashboard del PC, riquadro «Collega il telefono».'}),inp],
+  [el('button',{className:'acc',textContent:'Collega',onclick:()=>{TOK=inp.value.trim();localStorage.setItem('sr_tok',TOK);location.reload()}})]);
+}
+
+// --- feed -----------------------------------------------------------------------------------------------
+let items=[],pos=0,shown=null,voting=false;
+const seen=new Set();
+const keyOf=it=>(it.trend?'t':'v')+it.id;
+
+async function refreshFeed(){
+ const [videos,cards]=await Promise.all([api('/feed?limit=1000'),api('/trendcards?limit=2')]);
+ const live=new Set(videos.map(v=>'v'+v.id));
+ const current=items[pos]&&keyOf(items[pos]);
+ items=items.filter(it=>it.trend||live.has('v'+it.id));      // votati o segnalati altrove: via
+ for(const v of videos)if(!seen.has('v'+v.id)){seen.add('v'+v.id);items.push(v)}
+ for(const c of cards)if(!seen.has('t'+c.id)){seen.add('t'+c.id);items.splice(Math.min(pos+2,items.length),0,{...c,trend:true})}
+ const i=items.findIndex(it=>keyOf(it)===current);
+ pos=i>=0?i:Math.min(pos,Math.max(items.length-1,0));
+ show();
+}
+
+function show(){
+ const it=items[pos],k=it?keyOf(it):null;
+ if(k===shown)return;
+ shown=k;
+ const v=$('vid');
+ v.pause();v.removeAttribute('src');v.load();
+ $('empty').hidden=!!it;v.hidden=$('pic').hidden=$('trend').hidden=true;
+ $('cTitle').textContent=it&&!it.trend?it.title:'';
+ $('cDesc').textContent=it&&!it.trend?it.description:'';
+ if(!it)return;
+ if(it.trend){
+  $('trend').hidden=false;
+  $('tIco').textContent=it.kind==='dance'?'💃':it.kind==='music'?'🎵':'🔥';
+  $('tTitle').textContent=it.title;$('tDesc').textContent=it.description;
+  v.src=au('/api/trendcards/'+it.id+'/audio');play();       // anteprima audio
+ }else if(it.kind==='photo'){
+  $('pic').src=au(it.url);$('pic').hidden=false;
+ }else{
+  v.hidden=false;v.src=au(it.url);play();
+ }
+}
+function play(){
+ const v=$('vid');
+ v.play().catch(e=>{if(e.name!=='NotAllowedError')return;v.muted=true;v.play().catch(()=>{});toast('Audio spento: premi M o tocca il video')});
+}
+
+function move(d){
+ if(!items.length)return;
+ const it=items[pos];
+ if(it.trend){items.splice(pos,1);post('/trendcards/'+it.id+'/vote',{vote:'skip'}).catch(e=>toast(e.message));if(d<0)pos--}
+ else pos+=d;
+ const n=items.length;
+ pos=n?((pos%n)+n)%n:0;
+ closeReason();show();
+}
+
+async function vote(up){
+ const it=items[pos];
+ if(!it||voting)return;
+ voting=true;
+ $('stamp').textContent=up?'👍':'👎';setTimeout(()=>$('stamp').textContent='',500);
+ try{
+  if(it.trend)await post('/trendcards/'+it.id+'/vote',{vote:up?'up':'down'});
+  else await post('/vote',{id:it.id,vote:up?'up':'down'});
+  const i=items.indexOf(it);if(i>=0)items.splice(i,1);
+  if(pos>=items.length)pos=0;
+  show();
+  if(!it.trend&&localStorage.getItem('sr_speed')!=='1')openReason(it,up);
+ }catch(e){toast(e.message)}
+ voting=false;
+}
+
+// --- motivo del voto ------------------------------------------------------------------------------------
+let REASONS={up:[],down:[]},reasonId=0;
+function openReason(it,up){
+ reasonId=it.id;$('rHead').textContent=(up?'👍 ':'👎 ')+it.title;$('rText').value='';
+ $('chips').replaceChildren(...REASONS[up?'up':'down'].map(t=>el('button',{textContent:t,onclick:e=>e.target.classList.toggle('on')})));
+ $('reason').hidden=false;
+}
+function closeReason(){$('reason').hidden=true;$('rText').blur()}
+$('rSkip').onclick=closeReason;
+$('rSave').onclick=async()=>{
+ const tags=[...$('chips').querySelectorAll('.on')].map(b=>b.textContent),text=$('rText').value.trim();
+ if(tags.length||text)await form('/reason',{id:reasonId,tags:JSON.stringify(tags),text}).catch(e=>toast(e.message));
+ closeReason();
+};
+$('rText').onkeydown=e=>{if(e.key==='Enter')$('rSave').onclick()};
+
+// --- comandi ----------------------------------------------------------------------------------------------
+$('up').onclick=()=>vote(true);$('down').onclick=()=>vote(false);
+$('next').onclick=()=>move(1);$('back').onclick=()=>move(-1);
+document.addEventListener('keydown',e=>{
+ if($('dlg').open||/INPUT|TEXTAREA/.test(e.target.tagName)){if(e.key==='Escape')closeReason();return}
+ const v=$('vid'),k=e.key;
+ if(k==='ArrowRight'){if(!e.repeat)vote(true)}
+ else if(k==='ArrowLeft'){if(!e.repeat)vote(false)}
+ else if(k==='ArrowDown')move(1);
+ else if(k==='ArrowUp')move(-1);
+ else if(k===' ')v.paused?v.play():v.pause();
+ else if(k==='m'||k==='M')v.muted=!v.muted;
+ else if(k==='Escape')closeReason();
+ else return;
+ e.preventDefault();
+});
+let start=null,wheelAt=0;
+const card=$('card');
+card.onpointerdown=e=>{start=[e.clientX,e.clientY];card.setPointerCapture(e.pointerId)};
+card.onpointerup=e=>{
+ if(!start)return;
+ const dx=e.clientX-start[0],dy=e.clientY-start[1];start=null;card.style.transform='';
+ if(Math.abs(dx)>110&&Math.abs(dx)>2*Math.abs(dy))vote(dx>0);        // voto solo con un gesto orizzontale deciso
+ else if(Math.abs(dy)>60)move(dy<0?1:-1);
+ else if(Math.abs(dx)<6&&Math.abs(dy)<6){const v=$('vid');if(v.muted){v.muted=false;v.play()}else v.paused?v.play():v.pause()}
+};
+card.onpointermove=e=>{if(start){const dx=e.clientX-start[0];card.style.transform=`translateX(${dx}px) rotate(${dx/30}deg)`}};
+card.onpointercancel=()=>{start=null;card.style.transform=''};
+card.onwheel=e=>{e.preventDefault();if(Date.now()-wheelAt>450&&Math.abs(e.deltaY)>10){wheelAt=Date.now();move(e.deltaY>0?1:-1)}};
+
+function paintSpeed(){$('speed').classList.toggle('on',localStorage.getItem('sr_speed')==='1')}
+$('speed').onclick=()=>{localStorage.setItem('sr_speed',localStorage.getItem('sr_speed')==='1'?'0':'1');paintSpeed()};
+$('agent').onclick=async()=>{await post('/enabled',{enabled:!$('agent').classList.contains('on')}).catch(e=>toast(e.message));pollStatus()};
+$('bDash').onclick=()=>window.open(au('/'),'_blank');
+
+$('bProp').onclick=()=>{
+ const text=el('textarea',{placeholder:'Che video o foto vuoi?'}),photo=el('input',{type:'checkbox'}),err=el('p',{className:'mut'});
+ dialog('💡 Proponi',[text,el('label',{},photo,' È una foto'),err],[el('button',{className:'acc',textContent:'Invia',onclick:async()=>{
+  try{await form('/proposals',{text:text.value,type:photo.checked?'photo':'video'});$('dlg').close()}catch(e){err.textContent='⚠️ '+e.message}}})]);
+};
+
+$('bRep').onclick=()=>{
+ const it=items[pos],text=el('textarea',{placeholder:'Cosa non va?'}),err=el('p',{className:'mut'});
+ const about=el('input',{type:'checkbox'});
+ const body=[text];
+ if(it&&!it.trend)body.push(el('label',{},about,' Riguarda questo video (viene tolto e cancellato)'));
+ body.push(err);
+ dialog('🚩 Segnala',body,[el('button',{className:'acc',textContent:'Invia',onclick:async()=>{
+  try{await form('/reports',{text:text.value,video_id:about.checked?it.id:0,info:'client PC'});$('dlg').close();refreshFeed()}
+  catch(e){err.textContent='⚠️ '+e.message}}})]);
+};
+
+$('bLiked').onclick=async()=>{
+ const list=await api('/liked');
+ const grid=el('div',{className:'grid'},...list.map(v=>el('img',{src:au('/api/thumb/'+v.id),title:v.title,loading:'lazy',onclick:()=>openLiked(v)})));
+ $('vid').pause();
+ dialog('❤️ Preferiti ('+list.length+')',[grid]);
+};
+function openLiked(v){
+ const media=el(v.kind==='photo'?'img':'video',{src:au(v.url),controls:true,autoplay:true,loop:true});
+ media.style.cssText='width:100%;max-height:60vh;object-fit:contain';
+ const save=el('a',{href:au(v.url),download:'swipereel_'+v.id+(v.kind==='photo'?'.png':'.mp4')},el('button',{className:'acc',textContent:'⬇ Scarica'}));
+ dialog(v.title,[media,el('p',{className:'mut',textContent:v.description})],[el('button',{textContent:'← Preferiti',onclick:()=>$('bLiked').onclick()}),save]);
+}
+
+$('bTimer').onclick=async()=>{
+ const t=await api('/timer');
+ const on=el('input',{type:'checkbox',checked:t.on}),from=el('input',{type:'time',value:t.start}),to=el('input',{type:'time',value:t.stop});
+ const err=el('p',{className:'mut'});
+ dialog('⏰ Timer agente',[el('p',{},el('label',{},on,' Timer attivo')),el('p',{},'Si accende alle ',from),el('p',{},'Si spegne alle ',to),
+  el('p',{className:'mut',textContent:"Tra un orario e l'altro l'interruttore funziona come sempre. Valgono gli orari del PC."}),err],
+  [el('button',{className:'acc',textContent:'Salva',onclick:async()=>{
+   try{await post('/timer',{on:on.checked,start:from.value,stop:to.value});$('dlg').close();pollStatus()}catch(e){err.textContent='⚠️ '+e.message}}})]);
+};
+
+$('bThink').onclick=async()=>{
+ const t=await api('/thoughts?limit=40');
+ dialog('🧠 Cosa pensa l’agente',t.items.map(x=>el('div',{className:'th'},el('b',{textContent:x.title}),el('div',{className:'mut',textContent:x.body}))));
+};
+
+// --- stato --------------------------------------------------------------------------------------------------
+const NAMES={spento:'Agente spento',idea:'🧠 Sto inventando una gag',video:'🎬 Genero',coda_piena:'⏸ Coda piena',serve_foto:'📷 Carica una foto dal PC',errore:'⚠️ Errore, riprovo',disco_pieno:'⚠️ Disco quasi pieno'};
+async function pollStatus(){
+ try{
+  const s=await api('/status'),ph=s.state.phase;
+  $('agent').textContent=s.enabled?'Agente ON':'Agente OFF';$('agent').classList.toggle('on',s.enabled);
+  $('status').textContent=(NAMES[ph]||(s.enabled?'Attivo':'Agente spento'))+(ph==='video'?' '+(s.state.progress||0)+'%':'')
+   +' · '+s.pending+' da giudicare'+(s.timer?' · ⏰ '+s.timer:'');
+ }catch(e){$('status').textContent='⚠️ PC non raggiungibile'}
+}
+
+paintSpeed();
+api('/reasons').then(r=>REASONS=r).catch(()=>{});
+pollStatus();refreshFeed().catch(e=>toast(e.message));
+setInterval(pollStatus,3000);
+setInterval(()=>{if(!voting&&!$('dlg').open)refreshFeed().catch(()=>{})},8000);
+</script>
+</body></html>

@@ -218,21 +218,38 @@ def describe_character(store, c, path):
         img = base64.b64encode(open(path, "rb").read()).decode()
     except Exception:
         return ""
-    body = {"model": cfg.get("vision_model", "qwen3-vl:30b-a3b"), "stream": False, "keep_alive": 0, "think": False,
-            "messages": [{"role": "user", "images": [img], "content":
-                          "Describe this secondary character (a person, an animal like a dog/cat, or another subject) "
-                          "as a visual note for a video-generation prompt. English, max 55 words, neutral wording. "
-                          "Include the type/species, colors, fur/hair/clothes and distinguishing features. "
-                          "Do NOT mention the background or wall. No name, no exact age, no personality guesses. "
-                          "Output only the description."}],
-            "options": {"temperature": 0.2, "num_predict": 150}}
-    req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=600) as r:
-        text = json.loads(r.read())["message"]["content"].strip()
+    # Call Ollama vision model to describe the secondary character
+    try:
+        body = {"model": cfg.get("vision_model", "qwen3-vl:30b-a3b"), "stream": False, "keep_alive": 0, "think": False,
+                "messages": [{"role": "user", "images": [img], "content":
+                              "Describe this secondary character (a person, an animal like a dog/cat, or another subject) "
+                              "as a visual note for a video-generation prompt. English, max 55 words, neutral wording. "
+                              "Include the type/species, colors, fur/hair/clothes and distinguishing features. "
+                              "Do NOT mention the background or wall. No name, no exact age, no personality guesses. "
+                              "Output only the description."}],
+                "options": {"temperature": 0.2, "num_predict": 150}}
+        req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=600) as r:
+            resp = json.loads(r.read())
+        text = resp.get("message", {}).get("content", "").strip()
+        if not text:
+            text = resp.get("error", "") or ""
+    except Exception as e:
+        store.log(f"Errore descrizione personaggio secondario (modello vision fallito): {e}")
+        text = ""
     if text:
         store.kv_set(key, text)
         store.log(f"Persona secondaria descritta ({c.get('name', '')}): {text[:100]}")
     return text
+
+
+# temi che hanno stancato: scartati, a meno che non li chieda una proposta
+BANNED = re.compile(r"corporate|\boffice\b|boardroom|cubicle|bathrobe|accappatoio|control room|server room|capoturno|necktie|"
+                    r"meeting room|\bufficio\b|sala riunioni", re.I)
+
+
+def _fresh(votes):
+    return [v for v in votes if not BANNED.search(f"{v.get('title')} {v.get('description')}")]
 
 
 def _characters_context(store):
@@ -249,6 +266,9 @@ def _characters_context(store):
                 if look:
                     desc = (desc + ". " if desc else "") + look
         lines.append(f"- id={c['id']}: {c['name']} — {desc[:300] or '(no description)'}")
+    if lines:
+        lines.append("Characters are pasted from their REAL photo: never describe them in \"scene\"; in clips call the dog "
+                     "\"the dog from the start image\" and never invent its breed or colours.")
     return "\n".join(lines)
 
 
@@ -262,6 +282,11 @@ def _pick_characters(store, d):
             continue
         if cid in valid and cid not in out:
             out.append(cid)
+    text = " ".join(str(d.get(k) or "") for k in ("title", "description", "scene", "prompt", "clip1", "clip2"))
+    if re.search(r"\b(dog|puppy|cane|cagnolino)\b", text, re.I):     # la gag parla del cane: usa quello vero
+        for c in store.characters():
+            if re.search(r"\bcane\b", c["name"], re.I) and c["id"] not in out:
+                out.insert(0, c["id"])
     return out[:3]
 
 
@@ -310,6 +335,7 @@ def update_profile(store):
     msg = (f"Videos the user LIKED (swipe right):\n{_fmt(store.votes('liked', 25))}\n\n"
            f"Videos the user DISLIKED (swipe left):\n{_fmt(store.votes('disliked', 25))}\n\n"
            f"Previous taste notes:\n{store.kv_get('profile', '(none)')}\n\n"
+           f"Standing instructions from the viewer (they override the votes):\n{store.cfg.get('notes', '')}\n\n"
            "Write updated taste notes in English, max 140 words, as concrete guidance for inventing the next video: "
            "what humor styles, settings, formats, pacing, visual quality to do MORE of and what to AVOID. "
            "The user's own stated reasons are the most reliable signal: weight them heavily. Output only the notes.")
@@ -385,17 +411,28 @@ def describe_face(store, path):
     if cached:
         return cached
     cfg = store.cfg
-    img = base64.b64encode(open(path, "rb").read()).decode()
-    body = {"model": cfg.get("vision_model", "qwen2.5vl:7b"), "stream": False, "keep_alive": 0, "think": False,
-            "messages": [{"role": "user", "images": [img], "content":
-                          "Describe this photo as a visual note for a video-generation prompt. English, max 60 words, "
-                          "neutral wording ('the person'). Include: hairstyle and hair color, skin tone, eye color if visible, "
-                          "facial hair or glasses. Do NOT mention clothing, logos, background or wall. "
-                          "No name, no exact age, no personality guesses. Output only the description."}],
-            "options": {"temperature": 0.2, "num_predict": 160}}
-    req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=600) as r:
-        text = json.loads(r.read())["message"]["content"].strip()
+    try:
+        img = base64.b64encode(open(path, "rb").read()).decode()
+    except Exception:
+        img = ""
+    # Call Ollama vision model to describe the photo
+    try:
+        body = {"model": cfg.get("vision_model", "qwen2.5vl:7b"), "stream": False, "keep_alive": 0, "think": False,
+                "messages": [{"role": "user", "images": [img], "content":
+                              "Describe this photo as a visual note for a video-generation prompt. English, max 60 words, "
+                              "neutral wording ('the person'). Include: hairstyle and hair color, skin tone, eye color if visible, "
+                              "facial hair or glasses. Do NOT mention clothing, logos, background or wall. "
+                              "No name, no exact age, no personality guesses. Output only the description."}],
+                "options": {"temperature": 0.2, "num_predict": 160}}
+        req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=600) as r:
+            resp = json.loads(r.read())
+        text = resp.get("message", {}).get("content", "").strip()
+        if not text:
+            text = resp.get("error", "") or ""
+    except Exception as e:
+        store.log(f"Errore descrizione foto (modello vision fallito): {e}")
+        text = ""
     if text:
         store.kv_set(key, text)
         store.log("Foto descritta: " + text[:100])
@@ -415,12 +452,13 @@ Rules:
 Reply with ONLY a JSON object: {"title": "short catchy title in Italian", "description": "one Italian sentence: what the photo shows (masculine forms if it shows the viewer)", "why": "1-2 sentences IN ITALIAN, first person: why you think this will make them laugh", "tags": ["3 short english tags"], "meme_text": "short Italian meme caption or empty string", "meme_position": "top", "with_me": false, "characters": [], "scene": "(only if with_me) English backdrop description, 15-40 words, no people except selected secondary characters", "torso": [255, 255, 255], "prompt": "English image-generation prompt, 40-80 words: subject, action, setting, camera, light, 'photorealistic vertical photo' (when with_me, a short description of the backdrop)"}"""
 
 
-def make_photo_idea(store, proposal=None, can_use_face=True):
+def make_photo_idea(store, proposal=None, can_use_face=True, with_chars=True):
+    import trends
     cfg = store.cfg
     parts = []
     if store.kv_get("profile"):
         parts.append("What this viewer likes (taste notes):\n" + store.kv_get("profile"))
-    good = store.votes("liked", 8)
+    good = _fresh(store.votes("liked", 40))[:8]
     if good:
         parts.append("Items they LIKED:\n" + _fmt(good))
     bad = store.votes("disliked", 6)
@@ -431,9 +469,16 @@ def make_photo_idea(store, proposal=None, can_use_face=True):
     parts.append("Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(20)))
     if proposal:
         parts.append("THE VIEWER PERSONALLY REQUESTED THIS PHOTO, make exactly this (their request overrides the general rules about the star's look, never the rule about covering clothes):\n" + proposal["text"])
+    tr = trends.current(store)
+    if tr:
+        parts.append("Currently viral on TikTok (base the joke on one of these when it fits a still photo):\n" + tr[:1100])
+    if can_use_face:
+        parts.append("The viewer wants to be IN EVERY PHOTO: set with_me to true and fill scene.")
     if not can_use_face:
         parts.append("The viewer's face is NOT available: set with_me to false.")
-    chars_txt = _characters_context(store)
+    chars_txt = _characters_context(store) if with_chars else ""
+    if not with_chars:
+        parts.append("There is NO dog in this photo.")
     if chars_txt:
         parts.append("SECONDARY CHARACTERS the user defined (all optional: use one only if it makes this photo funnier or "
                      "the request names them; return their ids in \"characters\"):\n" + chars_txt)
@@ -446,7 +491,11 @@ def make_photo_idea(store, proposal=None, can_use_face=True):
             prompt = str(d["prompt"]).strip()
             if len(prompt) < 30:
                 raise ValueError("prompt troppo corto")
-            with_me = bool(d.get("with_me")) and can_use_face and len(str(d.get("scene") or "")) >= 15
+            with_me = can_use_face
+            if with_me and len(str(d.get("scene") or "")) < 15:
+                d["scene"] = prompt
+            if not proposal and _ < 2 and BANNED.search(f"{d.get('title')} {d.get('description')} {d.get('scene')} {prompt}"):
+                raise ValueError("tema vietato")
             try:
                 torso = tuple(max(0, min(255, int(c))) for c in d["torso"])[:3]
                 if len(torso) != 3:
@@ -505,6 +554,90 @@ def make_trend_cards(store, n=6):
     return len(added)
 
 
+DOG_SYSTEM = """You write ONE funny 10-second vertical TikTok whose ONLY protagonist is the viewer's real dog. NO people, no human hands.
+THE DOG IS THE JOKE and THE DOG MOVES: it falls, jumps, runs, lands, sits, lies down, rolls, shakes, chases something... The first and the last frame must show a DIFFERENT pose and place in the image. Change pose, place and action every time.
+One continuous shot, no cuts. clip1 = 0-5 s, clip2 = 5-10 s: a clear action from the start pose to the end pose, then a punchline. Call it only "the dog" and never describe its breed or coat colours.
+If the request asks the dog to say something, or a short line makes it funnier, put the exact words in "speech" (max 6 words), otherwise "".
+NEVER any written text, signs, captions, overlays, labels or speech bubbles inside the video (the caption is added afterwards from meme_text).
+Reply with ONLY a JSON object: {"title": "short Italian title", "description": "one Italian sentence", "scene": "English, place, weather and light, 10-25 words, no animals", "start": "English, 15-30 words: dog's body pose and what is around it in the FIRST frame", "end": "English, 15-30 words: dog's body pose and surroundings in the LAST frame", "outfit": "English, one accessory the dog wears such as 'a red Santa hat with white trim', or empty", "speech": "", "clip1": "English, 50-90 words, second by second, ending with 'Sound: ...'", "clip2": "English, 50-90 words, ending with 'Sound: ...'", "meme_text": "short Italian caption", "music_query": "Artist - Title of a real trending song, or empty"}"""
+
+
+WRITTEN = re.compile(r"text overlay|overlay text|on-screen text|\bcaptions?\b|subtitle|speech bubble|\bbanner\b|\bsigns?\b|lettering|written|words appear", re.I)
+
+
+def _no_written(clip):
+    """Toglie le frasi che chiedono scritte nel video: il testo lo aggiunge ffmpeg, sennò esce testo sopra testo."""
+    return " ".join(p for p in re.split(r"(?<=[.!?])\s+", clip) if not WRITTEN.search(p)).strip()
+
+
+def make_dog_idea(store, dog, proposal=None):
+    import trends
+    parts = ["Currently viral on TikTok:\n" + (trends.current(store) or "")[:1100],
+             "Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(10))]
+    if proposal:
+        parts.append("Requested theme (the dog is still the only protagonist): " + proposal["text"])
+    last = None
+    for _ in range(3):
+        try:
+            raw = _chat(store.cfg, [{"role": "system", "content": DOG_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}], 1.0, 900)
+            d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+            clip1, clip2 = _no_written(str(d["clip1"]).strip()), _no_written(str(d["clip2"]).strip())
+            if len(clip1) < 40 or len(clip2) < 40:
+                raise ValueError("prompt troppo corti")
+            speech = str(d.get("speech") or "").strip().strip('"')[:60]
+            return {"dog_star": True, "speech": speech, "outfit": str(d.get("outfit") or "")[:120],
+                    "start": str(d.get("start") or "")[:300], "end": str(d.get("end") or "")[:300], "characters": [dog["id"]], "title": str(d.get("title") or "Il cane")[:80],
+                    "description": str(d.get("description") or "")[:300], "why": "", "scene": str(d.get("scene") or "colorful street")[:300],
+                    "tags": ["dog", "trend"], "meme_text": _meme_text(d.get("meme_text")), "meme_position": "top",
+                    "music_track": "", "music_query": "" if speech else str(d.get("music_query") or "")[:160], "music_start": 0,
+                    "sfx_track": "", "sfx_query": "", "sfx_at": 0.0, "sfx_volume": 0.7,
+                    "clip1": clip1, "clip2": clip2, "extra": [], "seconds": 10}
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"Qwen non ha prodotto un'idea valida: {last}")
+
+
+GAG_SYSTEM = """You write ONE funny, very absurd 10-second vertical TikTok in current brainrot / trend style.
+The protagonist is INVENTED: an animal that is not a dog, an object come alive, a surreal creature, or an obviously adult made-up character (grey-bearded chef, old grandma in a wool coat...). Never the viewer, never a real or famous person, never children. Everyone fully clothed, family friendly. Change protagonist, place and format every time. No offices, no animals in suit and tie, nothing swallowing or sucking in anyone.
+Clear structure, one continuous shot: clip1 = 0-5 s setup and the absurd thing starts; clip2 = 5-10 s escalation, a reaction, one punchline.
+NEVER any written text, signs, captions, overlays, labels or speech bubbles inside the clips or the scene (the caption is added afterwards from meme_text).
+Reply with ONLY a JSON object: {"title": "short Italian title", "description": "one Italian sentence", "scene": "English description of the FIRST FRAME, 20-50 words: the protagonist and the place", "clip1": "English, 50-90 words, second by second, ending with 'Sound: ...'", "clip2": "English, 50-90 words, same shot, ending with 'Sound: ...'", "meme_text": "short Italian caption", "music_query": "Artist - Title of a real trending song, or empty"}"""
+
+
+def make_gag_idea(store, proposal=None, dog=None):
+    """Video senza il cane, o col cane solo di contorno (dog != None): il protagonista e' inventato."""
+    import trends
+    parts = ["Currently viral on TikTok:\n" + (trends.current(store) or "")[:1100],
+             "Do NOT repeat these recent ideas:\n" + "\n".join("- " + t for t in store.recent_titles(20))]
+    if store.kv_get("profile"):
+        parts.append("What this viewer likes:\n" + store.kv_get("profile"))
+    if dog:
+        parts.append("The viewer's real dog sits still and small in the bottom right corner as a SIDE character that only watches. "
+                     "Do not put it in \"scene\"; in the clips call it \"the dog from the start image\". It is never the protagonist.")
+    else:
+        parts.append("There is NO dog anywhere in this video.")
+    if proposal:
+        parts.append("THE VIEWER REQUESTED THIS, make exactly this:\n" + proposal["text"])
+    last = None
+    for _ in range(3):
+        try:
+            raw = _chat(store.cfg, [{"role": "system", "content": GAG_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}], 1.0, 900)
+            d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+            clip1, clip2 = _no_written(str(d["clip1"]).strip()), _no_written(str(d["clip2"]).strip())
+            scene = str(d["scene"]).strip()[:500]
+            if len(clip1) < 40 or len(clip2) < 40 or len(scene) < 20:
+                raise ValueError("prompt troppo corti")
+            return {"gag": True, "characters": [dog["id"]] if dog else [], "title": str(d.get("title") or "Gag")[:80],
+                    "description": str(d.get("description") or "")[:300], "why": "", "scene": scene,
+                    "tags": ["trend", "dog"] if dog else ["trend"], "meme_text": _meme_text(d.get("meme_text")),
+                    "meme_position": "top", "music_track": "", "music_query": str(d.get("music_query") or "")[:160],
+                    "music_start": 0, "sfx_track": "", "sfx_query": "", "sfx_at": 0.0, "sfx_volume": 0.7,
+                    "clip1": clip1, "clip2": clip2, "extra": [], "seconds": 10}
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"Qwen non ha prodotto un'idea valida: {last}")
+
+
 def make_idea(store, proposal=None, face_desc=""):
     """proposal = dict(text, reference) di una proposta dell'utente: ha la precedenza sull'invenzione libera."""
     import trends
@@ -551,7 +684,7 @@ def make_idea(store, proposal=None, face_desc=""):
         parts.append("Currently viral on TikTok (use as inspiration for formats, dances, sound styles; adapt, do not copy):\n" + tr[:1100])
     if store.kv_get("profile"):
         parts.append("What this user likes (learned from their swipes and reasons):\n" + store.kv_get("profile"))
-    liked = store.votes("liked", 5)
+    liked = _fresh(store.votes("liked", 40))[:5]
     if liked:
         parts.append("Recent videos they LIKED (same spirit, not the same idea):\n" + _fmt_brief(liked))
     bad = store.votes("disliked", 4)
@@ -611,6 +744,8 @@ def make_idea(store, proposal=None, face_desc=""):
             clip1, clip2 = str(d["clip1"]).strip(), str(d["clip2"]).strip()
             if len(clip1) < 40 or len(clip2) < 40:
                 raise ValueError("prompt troppo corti")
+            if not proposal and attempt < 2 and BANNED.search(f"{d.get('title')} {d.get('scene')} {clip1} {clip2}"):
+                raise ValueError("tema vietato")
             try:
                 secs = int(float(d.get("seconds") or 10))
             except (TypeError, ValueError):

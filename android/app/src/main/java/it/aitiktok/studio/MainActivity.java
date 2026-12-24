@@ -3,6 +3,7 @@ package it.aitiktok.studio;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.TimePickerDialog;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -78,6 +79,26 @@ public class MainActivity extends Activity {
 
     static class Item { int id; String title = "", desc = "", kind = ""; File file; boolean downloading, ready, trend, photo; }
 
+    /** VideoView che non stira mai il filmato: rispetta il rapporto larghezza/altezza del video, centrandolo. */
+    static class FitVideoView extends VideoView {
+        int vw, vh;   // dimensioni effettive del video, note appena il video è preparato
+        FitVideoView(Activity a) { super(a); }
+        void setVideoSize(int w, int h) { vw = w; vh = h; requestLayout(); }
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            if (vw > 0 && vh > 0) {
+                int pw = View.MeasureSpec.getSize(wSpec);
+                int ph = View.MeasureSpec.getSize(hSpec);
+                float ar = (float) vw / vh;
+                int w, h;
+                if ((float) pw / ph > ar) { h = ph; w = (int) (ph * ar); }
+                else { w = pw; h = (int) (pw / ar); }
+                setMeasuredDimension(w, h);
+                return;
+            }
+            super.onMeasure(wSpec, hSpec);
+        }
+    }
+
     SharedPreferences prefs;
     final Handler ui = new Handler(Looper.getMainLooper());
     float dens;
@@ -85,7 +106,7 @@ public class MainActivity extends Activity {
 
     // feed
     FrameLayout cardHolder, card;
-    VideoView video;
+    FitVideoView video;
     TextView capTitle, capDesc, stampUp, stampNo, emptyTv, statusTv;
     Switch agentSw;
     final List<Item> queue = new ArrayList<>();
@@ -428,7 +449,7 @@ public class MainActivity extends Activity {
         card = new FrameLayout(this);
         card.setBackground(rounded(Color.BLACK, 26));
         card.setClipToOutline(true);
-        video = new VideoView(this);
+        video = new FitVideoView(this);
         card.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         photoView = new android.widget.ImageView(this);
         photoView.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
@@ -554,7 +575,8 @@ public class MainActivity extends Activity {
                 case "disco_pieno": label = "⚠️ Disco quasi pieno"; break;
                 default: label = j.optBoolean("enabled") ? "Attivo" : "⏹ Agente spento";
             }
-            statusTv.setText(label + " · " + j.optInt("pending") + " da giudicare");
+            String timer = j.optString("timer");
+            statusTv.setText(label + " · " + j.optInt("pending") + " da giudicare" + (timer.isEmpty() ? "" : "\n⏰ " + timer));
         });
     }
 
@@ -680,7 +702,10 @@ public class MainActivity extends Activity {
         capDesc.setText(t.desc);
         paused = false;
         video.setVideoPath(t.file.getPath());
-        video.setOnPreparedListener(mp -> mp.setLooping(true));
+        video.setOnPreparedListener(mp -> {
+            video.setVideoSize(mp.getVideoWidth(), mp.getVideoHeight());
+            mp.setLooping(true);
+        });
         video.setOnErrorListener((mp, w, x) -> true);
         video.start();
     }
@@ -1815,6 +1840,10 @@ public class MainActivity extends Activity {
         box.addView(spd);
         box.addView(sr);
         box.addView(srd);
+
+        TextView timerBtn = button("⏰ Timer agente", ACC);
+        timerBtn.setOnClickListener(v -> showTimer());
+        box.addView(timerBtn);
         
         TextView addSong = button("🎵 Aggiungi canzone", ACC);
         addSong.setOnClickListener(v -> showAddSongDialog());
@@ -1833,6 +1862,58 @@ public class MainActivity extends Activity {
         dash.setOnClickListener(v -> { dlg.dismiss(); showDashboard(); });
         box.addView(dash, 0);
         dlg.show();
+    }
+
+    /** Timer dell'agente: a che ora si accende e a che ora si spegne (orari del PC). */
+    void showTimer() {
+        Api.async(() -> new JSONObject(Api.get("/api/timer")), (j, e) -> {
+            if (e != null) { toast("Errore: " + e.getMessage()); return; }
+            final String[] t = {j.optString("start", "09:00"), j.optString("stop", "23:00")};
+            LinearLayout box = vbox();
+            box.setPadding(dp(22), dp(8), dp(22), dp(4));
+            Switch on = new Switch(this);
+            on.setText("Timer attivo  ");
+            on.setTextColor(Color.WHITE);
+            on.setTextSize(16);
+            on.setChecked(j.optBoolean("on"));
+            box.addView(on);
+            TextView from = button("", CARD), to = button("", CARD);
+            Runnable paint = () -> {
+                from.setText("▶ Si accende alle " + t[0]);
+                to.setText("⏹ Si spegne alle " + t[1]);
+            };
+            paint.run();
+            from.setOnClickListener(v -> pickTime(t, 0, on, paint));
+            to.setOnClickListener(v -> pickTime(t, 1, on, paint));
+            box.addView(from);
+            box.addView(to);
+            TextView info = text("All'orario scelto l'agente si accende o si spegne da solo (se sta generando, si ferma subito). Tra un orario e l'altro l'interruttore in alto funziona come sempre. Valgono gli orari del PC.", 12, MUT, false);
+            info.setPadding(0, dp(10), 0, dp(4));
+            box.addView(info);
+            AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("⏰ Timer agente").setView(box)
+                    .setPositiveButton("Salva", null).setNegativeButton("Annulla", null).create();
+            dlg.show();
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String body = "{\"on\":" + on.isChecked() + ",\"start\":\"" + t[0] + "\",\"stop\":\"" + t[1] + "\"}";
+                Api.async(() -> new JSONObject(Api.postJson("/api/timer", body)), (r, err) -> {
+                    if (err != null) { toast("Non salvato: " + err.getMessage()); return; }
+                    String next = r.optString("next");
+                    toast(next.isEmpty() ? "Timer disattivato" : "L'agente " + next);
+                    dlg.dismiss();
+                    pollStatus();
+                });
+            });
+        });
+    }
+
+    /** Sceglie l'ora (formato 24h) e accende il timer. */
+    void pickTime(String[] t, int i, Switch on, Runnable paint) {
+        String[] hm = t[i].split(":");
+        new TimePickerDialog(this, DIALOG, (view, h, m) -> {
+            t[i] = String.format(java.util.Locale.ROOT, "%02d:%02d", h, m);
+            on.setChecked(true);
+            paint.run();
+        }, Integer.parseInt(hm[0]), Integer.parseInt(hm[1]), true).show();
     }
 
     /** Dialog per aggiungere una canzone: cerca su YouTube o carica file. */

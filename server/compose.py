@@ -3,6 +3,7 @@
 Uso:  compose.py cutout FOTO OUT.png
       compose.py paste  CUTOUT.png SFONDO OUT.png [--w 576 --h 1024]
 Gira con il python di ComfyUI (ha numpy + opencv + pillow)."""
+import os
 import sys
 import cv2
 import numpy as np
@@ -41,6 +42,56 @@ def cutout(src, out):
     print(f"cutout {out} frac={m8.mean():.2f} bbox=({xs.min()},{ys.min()},{xs.max()},{ys.max()}) size={w}x{h}")
 
 
+def subject(src, out):
+    """Ritaglia un soggetto (es. il cane) da una foto con qualsiasi sfondo: BiRefNet di ComfyUI, su CPU."""
+    comfy_dir = os.path.expanduser("~/ComfyUI")
+    sys.path.insert(0, comfy_dir)
+    import torch
+    from comfy.cli_args import args
+    args.cpu = True                                   # la GPU resta libera per chi sta generando o giocando
+    from comfy.bg_removal_model import load
+    model = load(os.path.join(comfy_dir, "models/background_removal/birefnet.safetensors"))
+    im = cv2.imread(src)
+    rgb = torch.from_numpy(cv2.cvtColor(im, cv2.COLOR_BGR2RGB).astype(np.float32) / 255)[None]
+    with torch.no_grad():
+        mask = model.encode_image(rgb)[0].float().cpu().numpy()
+    solid = (mask > 0.5).astype(np.uint8)
+    n, lbl, st, _ = cv2.connectedComponentsWithStats(solid)
+    if n < 2:
+        raise SystemExit("nessun soggetto trovato")
+    big = 1 + np.argmax(st[1:, cv2.CC_STAT_AREA])
+    x, y, w, h = st[big][:4]
+    keep = cv2.dilate((lbl == big).astype(np.uint8), np.ones((9, 9), np.uint8))
+    alpha = np.clip(mask * keep, 0, 1)
+    mean = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)[:, :, 2][lbl == big].mean()
+    if mean < 125:                                    # foto scura (di notte): la schiarisco
+        gamma = max(0.6, float(np.log(125 / 255) / np.log(max(mean, 20) / 255)))
+        im = (np.power(im / 255.0, gamma) * 255).astype(np.uint8)
+    rgba = np.dstack([im, (alpha * 255).astype(np.uint8)])
+    cv2.imwrite(out, rgba[y:y + h, x:x + w])
+    print("subject", out)
+
+
+def add(canvas_path, subj_png, out, frac=0.47):
+    """Appoggia il soggetto ritagliato in basso a destra, sopra il fotogramma gia' composto."""
+    canvas = cv2.imread(canvas_path)
+    if frac > 0.6:                                    # il cane e' il protagonista: fotogramma a misura di video
+        r = max(576 / canvas.shape[1], 1024 / canvas.shape[0])
+        canvas = cv2.resize(canvas, None, fx=r, fy=r)
+        oy, ox = (canvas.shape[0] - 1024) // 2, (canvas.shape[1] - 576) // 2
+        canvas = canvas[oy:oy + 1024, ox:ox + 576]
+    canvas = canvas.astype(np.float32)
+    H, W = canvas.shape[:2]
+    a = cv2.imread(subj_png, cv2.IMREAD_UNCHANGED)
+    s = min(frac * W / a.shape[1], (0.65 if frac > 0.6 else 0.40) * H / a.shape[0])
+    a = cv2.resize(a, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
+    h, w = a.shape[:2]
+    al = a[:, :, 3:].astype(np.float32) / 255
+    canvas[H - h:, W - w:] = a[:, :, :3] * al + canvas[H - h:, W - w:] * (1 - al)
+    cv2.imwrite(out, canvas.astype(np.uint8))
+    print("add", out)
+
+
 def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), mode="video", W=576, H=1024):
     """Incolla testa e collo (senza vestiti) sull'ambiente: il vestito lo decide la gag, non la foto."""
     a = cv2.imread(cut_png, cv2.IMREAD_UNCHANGED)
@@ -64,7 +115,7 @@ def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), mode="video", W=576, H=
     cx = float((xs.min() + xs.max()) / 2)
     # ritaglia la testa e scala: capelli larghi ~70% del fotogramma, in alto al 20%
     top, bottom = y0, int(min(h, cut_y + fade))
-    s = (0.92 if mode == "photo" else 0.70) * W / hw       # nelle foto la testa e' piu' grande
+    s = {"photo": 0.92, "photo2": 0.62}.get(mode, 0.70) * W / hw       # nelle foto la testa e' piu' grande
     head = cv2.resize(bgr[top:bottom].astype(np.uint8), None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     hal = cv2.resize(al[top:bottom], None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     bg = cv2.imread(bg_path)
@@ -72,14 +123,14 @@ def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), mode="video", W=576, H=
     bg = cv2.resize(bg, None, fx=r, fy=r, interpolation=cv2.INTER_AREA)
     oy, ox = (bg.shape[0] - H) // 2, (bg.shape[1] - W) // 2
     canvas = bg[oy:oy + H, ox:ox + W].astype(np.float32)
-    x = int(W / 2 - cx * s)
+    x = int(W * (0.32 if mode == "photo2" else 0.5) - cx * s)
     y = int(0.20 * H)
-    if mode == "photo":                              # foto: testa in basso, il collo esce dal bordo (nessun busto finto)
+    if mode.startswith("photo"):                     # foto: testa in basso, il collo esce dal bordo (nessun busto finto)
         y = int(H - (cut_y - top) * s + 4)
     hh, hwid = head.shape[:2]
     # busto sagomato: spalle e petto del colore del vestito, cosi' il primo fotogramma ha un corpo e LTX non lo "inventa"
     nb = y + (cut_y - top) * s                      # dove finisce il collo incollato
-    if mode == "photo":
+    if mode.startswith("photo"):
         torso_rgb = None
     if torso_rgb is None:
         half_neck = sh_y = 0
@@ -113,6 +164,10 @@ def paste(cut_png, bg_path, out, torso_rgb=(40, 40, 50), mode="video", W=576, H=
 if __name__ == "__main__":
     if sys.argv[1] == "cutout":
         cutout(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "subject":
+        subject(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "add":
+        add(sys.argv[2], sys.argv[3], sys.argv[4], *(float(x) for x in sys.argv[5:6]))
     elif sys.argv[1] == "paste":
         rgb = None if len(sys.argv) > 5 and sys.argv[5] == "none" else (tuple(int(c) for c in sys.argv[5].split(",")) if len(sys.argv) > 5 else (40, 40, 50))
         paste(sys.argv[2], sys.argv[3], sys.argv[4], rgb, sys.argv[6] if len(sys.argv) > 6 else "video")
