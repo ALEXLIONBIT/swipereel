@@ -260,6 +260,11 @@ function copy(text,field){
 const SITES=[['📺 YouTube Shorts','YouTube','https://www.youtube.com/upload'],
  ['📷 Instagram Reels','Instagram (tasto «Crea»)','https://www.instagram.com/'],
  ['🎵 TikTok','TikTok','https://www.tiktok.com/tiktokstudio/upload']];
+// Nome del file = titolo del video, senza i caratteri che i nomi dei file non possono avere.
+function fileName(v,ext){
+ const n=(v.title||'').replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g,' ').replace(/\s+/g,' ').replace(/^[. ]+|[. ]+$/g,'');
+ return (Array.from(n).slice(0,60).join('').replace(/[. ]+$/,'')||'SwipeReel_'+v.id)+ext;
+}
 async function downloadHd(v,say,asVideo){
  let s=await post('/hd/'+v.id,{});                                        // come il tasto Scarica dell'app
  const t0=Date.now();
@@ -268,7 +273,7 @@ async function downloadHd(v,say,asVideo){
   await new Promise(r=>setTimeout(r,3000));
   s=await api('/hd/'+v.id);
  }
- const name='swipereel_'+v.id+(v.kind==='photo'&&!asVideo?'.png':'.mp4');
+ const name=fileName(v,v.kind==='photo'&&!asVideo?'.png':'.mp4');
  el('a',{href:au('/api/video/'+v.id+(asVideo?'?as_video=1':'')),download:name}).click();
  return {name,what:s.hq===1?'in HD':'in bozza (l’HD si fa con l’agente acceso)'};
 }
@@ -307,7 +312,7 @@ $('bLiked').onclick=async()=>{
 function openLiked(v){
  const media=el(v.kind==='photo'?'img':'video',{src:au(v.url),controls:true,autoplay:true,loop:true});
  media.style.cssText='width:100%;max-height:60vh;object-fit:contain';
- const save=el('a',{href:au(v.url),download:'swipereel_'+v.id+(v.kind==='photo'?'.png':'.mp4')},el('button',{className:'acc',textContent:'⬇ Scarica'}));
+ const save=el('a',{href:au(v.url),download:fileName(v,v.kind==='photo'?'.png':'.mp4')},el('button',{className:'acc',textContent:'⬇ Scarica'}));
  dialog(v.title,[media,el('p',{className:'mut',textContent:v.description})],[el('button',{textContent:'← Preferiti',onclick:()=>$('bLiked').onclick()}),el('button',{textContent:'📤 Condividi',onclick:()=>share(v)}),save]);
 }
 

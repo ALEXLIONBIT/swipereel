@@ -1206,7 +1206,11 @@ public class MainActivity extends Activity {
             dlg.setMessage("Scarico sul telefono...");
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
             Api.async(() -> {
-                File f = new File(getCacheDir(), "share_" + t.id + (photo ? ".png" : ".mp4"));
+                File dir = new File(getCacheDir(), "share");       // a parte: il nome e' il titolo
+                dir.mkdirs();
+                File[] old = dir.listFiles();
+                if (old != null) for (File o : old) if (System.currentTimeMillis() - o.lastModified() > 86400000L) o.delete();
+                File f = new File(dir, fileName(t.title, t.id) + (photo ? ".png" : ".mp4"));
                 f.delete();
                 Api.download(path, f);
                 return f;
@@ -1246,6 +1250,13 @@ public class MainActivity extends Activity {
             if (e != null) { done[0] = true; dlg.setMessage("Questo video non c'è più sul PC."); return; }
             check.accept(r);
         });
+    }
+
+    /** Nome del file = titolo del video, senza i caratteri che i nomi dei file non possono avere. */
+    static String fileName(String title, int id) {
+        String n = title.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]+", " ").replaceAll("\\s+", " ").replaceAll("^[. ]+|[. ]+$", "");
+        if (n.codePointCount(0, n.length()) > 60) n = n.substring(0, n.offsetByCodePoints(0, 60)).replaceAll("[. ]+$", "");
+        return n.isEmpty() ? "SwipeReel_" + id : n;
     }
 
     /** Passa il file scaricato a YouTube, Instagram, TikTok o alla condivisione di sistema. */
@@ -1673,7 +1684,7 @@ public class MainActivity extends Activity {
                 File f = new File(getCacheDir(), "dl" + j.id + (j.photo ? ".png" : ".mp4"));
                 f.delete();
                 Api.download("/api/video/" + j.id, f);
-                if (j.photo) savePhotoToGallery(f, "AITikTok_" + j.id); else saveToGallery(f, "AITikTok_" + j.id);
+                if (j.photo) savePhotoToGallery(f, fileName(j.title, j.id)); else saveToGallery(f, fileName(j.title, j.id));
                 f.delete();
                 return true;
             }, (r, e) -> {
