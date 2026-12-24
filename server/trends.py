@@ -5,6 +5,7 @@
   4. sempre: classifiche pubbliche Spotify (kworb.net) e tracklist dei mix viral su YouTube (metadati yt-dlp),
      cosi' l'agente conosce i titoli veri delle canzoni di moda (phonk, funk, slowed, natale...).
 Nessuno scraping delle API interne di TikTok."""
+import os
 import datetime, html, json, re, subprocess, time, urllib.parse, urllib.request
 
 REFRESH_EVERY = 6 * 3600
@@ -145,3 +146,36 @@ def current(store):
     if store.kv_get("trends_auto"):
         parts.append("Trends found by web search:\n" + store.kv_get("trends_auto"))
     return "\n\n".join(parts)
+
+
+# --- video da commentare (link incollato da te) ---------------------------------------------
+def source_link(text):
+    """(link https di TikTok o YouTube trovato nel testo, piattaforma), oppure ("", "")."""
+    for url in re.findall(r"https://\S+", text or ""):
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        for platform, domains in (("tiktok", ("tiktok.com",)), ("youtube", ("youtube.com", "youtu.be"))):
+            if any(host == d or host.endswith("." + d) for d in domains):
+                return url, platform
+    return "", ""
+
+
+def download_source(url, folder):
+    """Scarica il video (max 10 minuti e 200 MB) -> (titolo, descrizione, file). RuntimeError se non si puo'."""
+    out = os.path.join(folder, f"src_{int(time.time() * 1000)}.mp4")
+    # "res:720" guarda il lato corto, cosi' vanno bene anche i video verticali; "--" = il link non e' mai un'opzione
+    cmd = ["yt-dlp", "--no-warnings", "--no-playlist", "--max-filesize", "200M", "--match-filter", "duration <=? 600",
+           "-f", "bv*+ba/b", "-S", "res:720,vcodec:h264", "--merge-output-format", "mp4",
+           "-j", "--no-simulate", "-o", out, "--", url]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("download troppo lento, riprova")
+    if r.returncode != 0:
+        raise RuntimeError("download fallito: " + (r.stderr.strip().splitlines() or ["errore di yt-dlp"])[-1][:200])
+    if not os.path.exists(out):
+        raise RuntimeError("video non scaricato: troppo lungo o troppo grande")
+    try:
+        info = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        info = {}
+    return (info.get("title") or "Video")[:150], (info.get("description") or "")[:300], out

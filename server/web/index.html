@@ -69,10 +69,10 @@ pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var
   <select id="srcPlat" style="flex:0"><option value="tiktok">TikTok</option><option value="youtube">YouTube Shorts</option></select>
   <button id="srcGo">Aggiungi</button></div>
   <label>In coda</label><div id="srcList" style="margin-top:6px"></div>
-  <p class="mut">L'AI guarda il video e scrive un commento. Nell'app: swipe ➡ pubblica, swipe ⬅ scarta. Serve il tuo token della piattaforma (sotto).</p>
+  <p class="mut">L'AI guarda il video e scrive un commento (l'agente deve essere acceso). Nell'app: swipe ➡ approva e copia il commento, swipe ⬅ scarta. La pubblicazione automatica non c'è ancora: lo incolli tu.</p>
 </section>
 <section class="card"><h2>🔑 Credenziali pubblicazione (le metti tu)</h2>
-  <p class="mut" style="margin-top:0">Non scrivo né memorizzo credenziali. Metti le tue variabili d'ambiente prima di avviare il server, es.:</p>
+  <p class="mut" style="margin-top:0">Serviranno solo quando ci sarà la pubblicazione automatica: per ora puoi lasciarle vuote. Metti le tue variabili d'ambiente prima di avviare il server, es.:</p>
   <div class="mut" style="font-family:ui-monospace,monospace;font-size:12px;background:var(--bg);padding:8px;border-radius:8px">export TIKTOK_TOKEN="il_tuo_token"\nexport YOUTUBE_TOKEN="il_tuo_token"\n./run.sh</div>
   <p class="mut" style="margin-top:8px">Oppure incollale qui (restano solo in data/ su questo PC, non escono mai):</p>
   <div class="row"><div><label>TIKTOK_TOKEN</label><input type="text" id="tokTik" placeholder="token TikTok"></div></div>
@@ -163,26 +163,30 @@ async function props(){const p=await api('/proposals');$('props').innerHTML=p.sl
 async function delProp(id){await fetch('/api/proposals/'+id,{method:'DELETE'});props()}
 $('propVid').onchange=e=>{$('propVidName').textContent=e.target.files[0]?'Allegato: '+e.target.files[0].name:''};
 $('propGo').onclick=async()=>{const t=$('prop').value.trim(),v=$('propVid').files[0],type=document.querySelector('input[name="propType"]:checked').value;if(!t&&!v)return;const fd=new FormData();fd.append('text',t);fd.append('type',type);if(v)fd.append('video',v);$('propGo').disabled=true;const r=await fetch('/api/proposals',{method:'POST',body:fd});$('propGo').disabled=false;if(!r.ok)alert('Proposta non inviata');$('prop').value='';$('propVid').value='';$('propVidName').textContent='';props()};
-async function hist(){const h=await api('/history');$('hist').innerHTML=h.map(v=>`<div class="item"><b class="${v.status==='liked'?'up':'down'}">${v.status==='liked'?'👍':'👎'}</b> ${v.title} <span class="mut">— ${v.description}</span><br>${v.reason_tags.map(t=>`<span class="pill">${t}</span>`).join('')}${v.reason_text?`<span class="mut"> “${v.reason_text.replace(/</g,'&lt;')}”</span>`:''}</div>`).join('')||'<span class="mut">Ancora nessun voto.</span>'}
+async function hist(){const h=await api('/history');$('hist').innerHTML=h.map(v=>`<div class="item"><b class="${v.status==='liked'?'up':'down'}">${v.status==='liked'?'👍':'👎'}</b> ${v.title.replace(/</g,'&lt;')} <span class="mut">— ${v.description.replace(/</g,'&lt;')}</span><br>${v.reason_tags.map(t=>`<span class="pill">${t}</span>`).join('')}${v.reason_text?`<span class="mut"> “${v.reason_text.replace(/</g,'&lt;')}”</span>`:''}</div>`).join('')||'<span class="mut">Ancora nessun voto.</span>'}
 async function reps(){const r=await api('/reports');$('reps').innerHTML=r.map(x=>`<div class="item"><span class="pill">${x.status==='open'?'aperta':'risolta'}</span> ${(x.text||'(solo video segnalato)').replace(/</g,'&lt;')}${x.video_title?` <span class="mut">— video «${x.video_title.replace(/</g,'&lt;')}» tolto</span>`:''}${x.status==='open'?` <a href="#" onclick="fixRep(${x.id});return false">segna risolta</a>`:''}</div>`).join('')||'<span class="mut">Nessuna segnalazione.</span>'}
 async function fixRep(id){await fetch('/api/reports/'+id+'/fixed',{method:'POST'});reps()}
 async function srcList(){
- const r=await api('/feed');const box=$('srcList');box.innerHTML='';
- const srcs=r.filter(v=>v.kind==='source');
- if(!srcs.length){box.innerHTML='<span class="mut">Nessun video in coda.</span>';return}
- for(const v of srcs){
-  const d=document.createElement('div');d.className='item';d.style.padding='6px 0';
-  d.innerHTML='<b>'+v.title+'</b> <span class="pill">'+v.platform+'</span> <span class="pill">'+v.comment_status+'</span><br>'+
-   (v.comment?'<span class="mut">💬 '+v.comment+'</span>':'<span class="mut">(commento in arrivo)</span>');
-  box.appendChild(d)}
+ const r=await api('/source'),box=$('srcList');box.replaceChildren();
+ if(!r.length){box.innerHTML='<span class="mut">Nessun video.</span>';return}
+ // titoli e commenti vengono da internet e dall'AI: sempre come testo, mai come HTML
+ const mk=(tag,txt,cls)=>{const e=document.createElement(tag);e.textContent=txt;if(cls)e.className=cls;return e};
+ for(const v of r){
+  const d=mk('div','','item'),a=mk('a',v.title);a.href=v.source_url;a.target='_blank';a.rel='noopener';a.style.color='inherit';
+  const st=v.status==='failed'?'non riuscito':v.comment_status==='approved'?'approvato':v.comment_status==='dropped'?'scartato':v.comment?'da giudicare':'commento in arrivo';
+  d.append(a,' ',mk('span',v.platform,'pill'),mk('span',st,'pill'));
+  if(v.comment)d.append(mk('div','💬 '+v.comment,'mut'));
+  box.append(d)}
 }
 $('srcGo').onclick=async()=>{
- const url=$('srcUrl').value.trim();const plat=$('srcPlat').value;if(!url)return;
+ const url=$('srcUrl').value.trim();if(!url)return;
  $('srcGo').disabled=true;
- const r=await fetch('/api/source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,platform:plat})});
+ const r=await fetch('/api/source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
  const j=await r.json().catch(()=>({}));
- if(!r.ok){alert('Errore: '+(j.detail||r.status));$('srcGo').disabled=false;return}
- $('srcUrl').value='';srcList();refresh()};
+ $('srcGo').disabled=false;
+ if(!r.ok){alert('Errore: '+(j.detail||r.status));return}
+ $('srcUrl').value='';srcList();refresh();
+ if(!j.agent_on)alert("Video aggiunto. Il commento lo scrivo quando accendi l'agente.")};
 $('tokSave').onclick=async()=>{
  const t=$('tokTik').value.trim();const y=$('tokYt').value.trim();const body={};
  if(t)body.tiktok_token=t;if(y)body.youtube_token=y;

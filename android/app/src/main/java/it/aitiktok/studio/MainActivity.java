@@ -705,7 +705,7 @@ public class MainActivity extends Activity {
         capTitle.setText(t.title);
         capDesc.setText(t.desc);
         if (!t.sourceUrl.isEmpty() && !t.comment.isEmpty()) {
-            capDesc.append("\n\n💬 Commento proposto: «" + t.comment + "»\n➡ pubblica · ⬅ scarta");
+            capDesc.append("\n\n💬 Commento proposto: «" + t.comment + "»\n➡ approva e copia · ⬅ scarta");
         }
         paused = false;
         video.setVideoPath(t.file.getPath());
@@ -1050,19 +1050,19 @@ public class MainActivity extends Activity {
             refreshFeed();
             return;
         }
-        // commento su video sorgente (TikTok/Shorts): like pubblica, dislike scarta
+        // commento su video sorgente (TikTok/Shorts): like lo approva e lo copia negli appunti, dislike lo scarta
         if (!t.sourceUrl.isEmpty()) {
             stopPreview();
             Api.async(() -> Api.postJson("/api/vote", "{\"id\":" + t.id + ",\"vote\":\"" + (up ? "up" : "down") + "\"}"),
                     (r, e) -> { if (e != null) toast("Voto non inviato: " + e.getMessage()); });
             if (up) {
-                Api.async(() -> new JSONObject(Api.get("/api/publish/" + t.id)), (j, e) -> {
-                    if (e != null) toast("Pubblicazione fallita: " + e.getMessage());
-                    else toast("Commento pubblicato ✓");
-                });
+                ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                        .setPrimaryClip(ClipData.newPlainText("commento", t.comment));
+                toast("Commento copiato: incollalo sotto il video");
             } else {
                 toast("Commento scartato");
             }
+            if (t.file != null) t.file.delete();
             showTop();
             ensureDownloads();
             refreshFeed();

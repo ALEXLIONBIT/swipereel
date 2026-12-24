@@ -11,7 +11,7 @@ import music
 import sfx
 import stt
 import trends
-from store import CHARACTERS, DATA, FACES, LIKED, ROOT, Store
+from store import CHARACTERS, DATA, FACES, LIKED, ROOT, VIDEOS, Store
 from worker import Worker, timer_next
 
 store = Store()
@@ -178,7 +178,7 @@ async def set_credential(request: Request):
     body = await request.json()
     for k, v in body.items():
         if k in ("tiktok_token", "youtube_token"):
-            s.set_credential(k, str(v))
+            store.set_credential(k.upper(), str(v))
     return {"ok": True}
 
 
@@ -269,7 +269,7 @@ def delete_character(cid: int):
 # --- feed, voti, motivi ---------------------------------------------------------------------------------
 @app.get("/api/feed")
 def feed(limit: int = 6):
-    return [video_json(v) for v in store.list("pending", limit)]
+    return [video_json(v) for v in store.feed(limit)]
 
 
 @app.get("/api/trendcards")
@@ -453,11 +453,11 @@ async def reason(id: int = Form(...), tags: str = Form("[]"), text: str = Form("
 @app.post("/api/publish/{vid}")
 def publish_source_api(vid: int):
     """Pubblica il commento approvato su TikTok/YouTube usando il tuo token (da env o da /api/credentials)."""
-    v = s.get(vid)
+    v = store.get(vid)
     if not v or v.get("kind") != "source" or v.get("comment_status") != "approved":
         raise HTTPException(404, "nessun commento approvato da pubblicare")
     platform = (v.get("platform") or "tiktok").lower()
-    token = s.get_credential(f"{platform.upper()}_TOKEN", "")
+    token = store.get_credential(f"{platform.upper()}_TOKEN", "")
     if not token:
         raise HTTPException(400, f"Token {platform} non configurato. Metti {platform.upper()}_TOKEN come variabile d'ambiente o usa POST /api/credentials.")
     try:
@@ -468,11 +468,11 @@ def publish_source_api(vid: int):
             publish.publish_youtube(token, v["file"], v.get("comment") or "")
         else:
             raise ValueError(f"Piattaforma non supportata: {platform}")
-        s.set_published(vid)
-        s.log(f"📤 Commento pubblicato su {platform}: #{vid}")
+        store.set_published(vid)
+        store.log(f"📤 Commento pubblicato su {platform}: #{vid}")
         return {"ok": True, "published": True}
     except Exception as e:
-        s.log(f"Pubblicazione fallita #{vid}: {e}")
+        store.log(f"Pubblicazione fallita #{vid}: {e}")
         raise HTTPException(500, str(e)[:300])
 
 
@@ -584,32 +584,24 @@ def del_proposal(pid: int):
     return {"ok": True}
 
 
+@app.get("/api/source")
+def sources():
+    return store.sources()
+
+
 @app.post("/api/source")
-async def add_source(request: Request):
-    """Incolli un link TikTok/YouTube Shorts: lo scarico, l'AI scrive un commento, tu decidi se pubblicarlo."""
-    body = await request.json()
-    url = str(body.get("url", "")).strip()
-    platform = str(body.get("platform", "tiktok")).strip().lower()
+def add_source(body: dict):
+    """Incolli un link TikTok/YouTube Shorts: lo scarico, l'AI scrive un commento, tu decidi con lo swipe."""
+    url, platform = trends.source_link(str(body.get("url", "")))
     if not url:
-        raise HTTPException(400, "link mancante")
-    if platform not in ("tiktok", "youtube"):
-        raise HTTPException(400, "piattaforma non valida (tiktok o youtube)")
+        raise HTTPException(400, "incolla un link https di TikTok o di YouTube Shorts")
     try:
-        d = subprocess.run(["yt-dlp", "--dump-json", "--skip-download", "--no-warnings", url],
-                           capture_output=True, text=True, timeout=90)
-        info = json.loads(d.stdout.splitlines()[0])
-    except Exception as e:
-        raise HTTPException(400, f"non riesco a leggere il link: {e}")
-    title = info.get("title") or "Video"
-    desc = (info.get("description") or "")[:300]
-    out = os.path.join(VIDEOS, f"src_{int(time.time())}.mp4")
-    r = subprocess.run(["yt-dlp", "-f", "best[height<=720]", "-o", out, url],
-                       capture_output=True, text=True, timeout=300)
-    if r.returncode != 0 or not os.path.exists(out):
-        raise HTTPException(400, f"download fallito: {(r.stderr or '').strip()[-200:]}")
-    vid = s.add_source_video(title, desc, out, url, platform)
-    s.think("source", f"Nuovo video da commentare ({platform})", title)
-    return {"id": vid, "title": title, "platform": platform}
+        title, desc, out = trends.download_source(url, VIDEOS)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    vid = store.add_source_video(title, desc, out, url, platform)
+    store.think("source", f"Nuovo video da commentare ({platform})", title)
+    return {"id": vid, "title": title, "platform": platform, "agent_on": bool(store.cfg["enabled"])}
 
 
 @app.get("/api/trends")

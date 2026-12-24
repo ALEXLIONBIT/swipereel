@@ -1,7 +1,8 @@
 """L'agente creativo: Qwen (via Ollama) inventa le idee e impara dai pollici su/giù e dai motivi."""
-import base64, glob, json, os, random, re, subprocess, time, urllib.request
+import base64, json, os, random, re, subprocess, time, urllib.request
 
 import music
+import nsfw
 import sfx
 import trends
 from store import CHARACTERS
@@ -513,34 +514,30 @@ def make_photo_idea(store, proposal=None, can_use_face=True, with_chars=True):
     raise RuntimeError(f"Qwen non ha prodotto una foto valida: {last}")
 
 
-def comment_on_video(store, path):
-    """Guarda 4 fotogrammi del video e scrive un commento breve in italiano (max ~220 caratteri)."""
-    frames_dir = os.path.join(store.DATA, "frames", os.path.basename(path))
-    os.makedirs(frames_dir, exist_ok=True)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path,
-                    "-vf", "fps=1,scale=320:-2", "-frames:v", "4",
-                    os.path.join(frames_dir, "f_%d.jpg")],
-                   capture_output=True, text=True, timeout=120)
-    imgs = sorted(glob.glob(os.path.join(frames_dir, "*.jpg")))
-    if not imgs:
-        return ""
-    content = [{"type": "text", "text":
-        "Guarda questi fotogrammi di un video TikTok o YouTube Shorts. "
-        "Scrivi UN commento breve, divertente, in italiano, da pubblicare sotto il video. "
-        "Massimo 200 caratteri. Niente emoji, niente hashtag, solo il testo del commento."}]
-    for im in imgs:
-        content.append({"type": "image_url",
-                        "image_url": {"url": "data:image/jpeg;base64,"
-                                       + base64.b64encode(open(im, "rb").read()).decode()}})
+def comment_on_video(store, path, title=""):
+    """Guarda 4 fotogrammi sparsi nel video e scrive un commento breve in italiano."""
+    imgs = [base64.b64encode(open(f, "rb").read()).decode() for f in nsfw.frames(path, n=4)]
     cfg = store.cfg
-    body = {"model": cfg.get("vision_model", "qwen3-vl:30b-a3b"), "stream": False, "keep_alive": 0, "think": False,
-            "messages": [{"role": "user", "content": content}],
-            "options": {"temperature": 0.4, "num_predict": 200}}
+    ask = ("Questi sono fotogrammi di un video breve" + (f" intitolato «{title}»" if title else "") +
+           ". Scrivi UN commento breve e divertente, in italiano, da mettere sotto il video. "
+           "Massimo 200 caratteri, niente hashtag. Rispondi solo con il testo del commento.")
+    body = {"model": cfg.get("vision_model", "qwen3-vl:30b-a3b"), "stream": False, "think": False, "keep_alive": 0,
+            "messages": [{"role": "user", "content": ask, "images": imgs}],
+            # come il filtro nudita': con tutti i livelli sulla GPU da 12 GB Ollama va in "out of memory"
+            "options": {"temperature": 0.7, "num_predict": 150, "num_ctx": 8192,     # 4 immagini passano i 4096
+                        "num_gpu": int(cfg.get("vision_gpu_layers", 18))}}
     req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=300) as resp:
-        txt = json.loads(resp.read())["message"]["content"].strip()
-    return txt[:220]
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=1200) as resp:
+                txt = json.loads(resp.read())["message"]["content"]
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(8)
+    return txt.strip().strip('"«»').strip()[:220]
 
 
 def make_trend_cards(store, n=6):

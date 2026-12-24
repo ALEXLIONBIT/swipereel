@@ -117,7 +117,7 @@ async function refreshFeed(){
  const live=new Set(videos.map(v=>'v'+v.id));
  const current=items[pos]&&keyOf(items[pos]);
  items=items.filter(it=>it.trend||live.has('v'+it.id));      // votati o segnalati altrove: via
- for(const v of videos)if(!seen.has('v'+v.id)){seen.add('v'+v.id);items.push(v)}
+ for(const v of videos)if(!seen.has('v'+v.id)){seen.add('v'+v.id);v.kind==='source'?items.splice(Math.min(pos+1,items.length),0,v):items.push(v)}
  for(const c of cards)if(!seen.has('t'+c.id)){seen.add('t'+c.id);items.splice(Math.min(pos+2,items.length),0,{...c,trend:true})}
  const i=items.findIndex(it=>keyOf(it)===current);
  pos=i>=0?i:Math.min(pos,Math.max(items.length-1,0));
@@ -133,7 +133,7 @@ function show(){
  $('empty').hidden=!!it;v.hidden=$('pic').hidden=$('trend').hidden=true;
  $('cTitle').textContent=it&&!it.trend?it.title:'';
  $('cDesc').textContent=it&&!it.trend?it.description:'';
- if(it&&it.source_url&&it.comment)$('cDesc').textContent+=' — 💬 Commento proposto: «'+it.comment+'» (👍 pubblica, 👎 scarta)';
+ if(it&&it.source_url&&it.comment)$('cDesc').textContent+=' — 💬 Commento proposto: «'+it.comment+'» (👍 approva e copia, 👎 scarta)';
  if(!it)return;
  if(it.trend){
   $('trend').hidden=false;
@@ -172,7 +172,9 @@ async function vote(up){
   const i=items.indexOf(it);if(i>=0)items.splice(i,1);
   if(pos>=items.length)pos=0;
   show();
-  if(!it.trend&&localStorage.getItem('sr_speed')!=='1')openReason(it,up);
+  if(it.kind==='source'){
+   if(up){navigator.clipboard?.writeText(it.comment).catch(()=>{});toast('Commento approvato: lo trovi anche nella Dashboard')}
+  }else if(!it.trend&&localStorage.getItem('sr_speed')!=='1')openReason(it,up);
  }catch(e){toast(e.message)}
  voting=false;
 }

@@ -179,7 +179,7 @@ class Store:
                 return dict(r)
             self.kv_set("hq_first", "")
         with self.lock:
-            r = self.db.execute("SELECT * FROM videos WHERE status='liked' AND COALESCE(hq,0)=0 AND COALESCE(deleted,0)=0 ORDER BY voted LIMIT 1").fetchone()
+            r = self.db.execute("SELECT * FROM videos WHERE status='liked' AND COALESCE(kind,'video')<>'source' AND COALESCE(hq,0)=0 AND COALESCE(deleted,0)=0 ORDER BY voted LIMIT 1").fetchone()
         return dict(r) if r else None
 
     def set_hq(self, vid, file, ok=True):
@@ -325,12 +325,12 @@ class Store:
 
     def recent_titles(self, n=20):
         with self.lock:
-            return [r["title"] for r in self.db.execute("SELECT title FROM videos ORDER BY id DESC LIMIT ?", (n,))]
+            return [r["title"] for r in self.db.execute("SELECT title FROM videos WHERE COALESCE(kind,'video')<>'source' ORDER BY id DESC LIMIT ?", (n,))]
 
     def votes(self, status, n):
         with self.lock:
             rows = self.db.execute(
-                "SELECT title,description,tags,reason_tags,reason_text FROM videos WHERE status=? "
+                "SELECT title,description,tags,reason_tags,reason_text FROM videos WHERE status=? AND COALESCE(kind,'video')<>'source' "
                 "ORDER BY voted DESC LIMIT ?", (status, n)).fetchall()
         return [dict(r) for r in rows]
 
@@ -380,13 +380,22 @@ class Store:
             self.db.commit()
 
     def next_source(self):
+        """Il prossimo video incollato che aspetta ancora il commento."""
         with self.lock:
-            r = self.db.execute("SELECT * FROM videos WHERE kind='source' AND comment_status='pending' "
-                                "ORDER BY id LIMIT 1").fetchone()
+            r = self.db.execute("SELECT * FROM videos WHERE kind='source' AND status='pending' AND COALESCE(deleted,0)=0 "
+                                "AND COALESCE(comment,'')='' ORDER BY id LIMIT 1").fetchone()
         return dict(r) if r else None
 
-    def approved_source(self):
+    def sources(self, limit=20):
         with self.lock:
-            r = self.db.execute("SELECT * FROM videos WHERE kind='source' AND comment_status='approved' "
-                                "ORDER BY id LIMIT 1").fetchone()
-        return dict(r) if r else None
+            rows = self.db.execute("SELECT id,title,platform,source_url,comment,comment_status,status FROM videos "
+                                   "WHERE kind='source' ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def feed(self, limit=6):
+        """Cosa c'e' da giudicare: prima i tuoi link col commento pronto; quelli senza commento aspettano."""
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM videos WHERE status='pending' AND COALESCE(deleted,0)=0 "
+                                   "AND NOT (COALESCE(kind,'video')='source' AND COALESCE(comment,'')='') "
+                                   "ORDER BY (COALESCE(kind,'video')='source') DESC, id LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]

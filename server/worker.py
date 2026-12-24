@@ -60,6 +60,7 @@ class Worker(threading.Thread):
         self.proc = None
         self.errors = 0
         self.timer_lock = threading.Lock()
+        self.comment_wait = 0                       # dopo un errore il commento si riprova piu' tardi
 
     # -- timer di accensione/spegnimento -----------------------------------------------
     def set_timer(self, timer):
@@ -136,6 +137,9 @@ class Worker(threading.Thread):
         hq = s.next_hq()
         if hq:                                      # i video piaciuti passano da bozza ad alta qualita'
             return self.upscale_liked(hq)
+        src = s.next_source() if time.time() >= self.comment_wait else None
+        if src:                                     # un link incollato da te: scrivo il commento
+            return self.comment_source(src)
         pending = s.count("pending")
         if pending >= cfg["max_queue"] and not s.next_proposal():     # una tua proposta salta la pausa
             self.set("coda_piena", f"{pending} video aspettano il tuo giudizio")
@@ -183,12 +187,6 @@ class Worker(threading.Thread):
             return self.make_photo(prop)            # la tua proposta chiede una foto/immagine
         if not prop and random.random() < s.cfg.get("photo_share", 0.3):       # ogni tanto una FOTO assurda invece del video
             return self.make_photo()
-        src = s.next_source()
-        if src:
-            return self.comment_source(src)
-        apr = s.approved_source()
-        if apr:
-            return self.publish_source(apr)
         # niente video realistici con la faccia dell'utente: protagonista il cane o un personaggio inventato
         dog, mode = self.dog_mode(prop)
         face = None
@@ -409,54 +407,27 @@ class Worker(threading.Thread):
         self.errors = 0
 
     def comment_source(self, src):
-        """Scarica il video (se serve), chiede all'AI un commento e lo mette in attesa di giudizio."""
+        """Video incollato da te (TikTok/Shorts): l'AI lo guarda e propone un commento, che giudichi con lo swipe."""
         s = self.store
-        if not src["file"] or not os.path.exists(src["file"]):
-            out = os.path.join(VIDEOS, f"src_{int(time.time())}.mp4")
-            r = subprocess.run(["yt-dlp", "-f", "best[height<=720]", "-o", out, src["source_url"]],
-                               capture_output=True, text=True, timeout=300)
-            if r.returncode != 0 or not os.path.exists(out):
-                s.log(f"Download source fallito: {(r.stderr or '').strip()[-200:]}")
-                s.set_comment(src["id"], "", "dropped")
-                return
-            with s.lock:
-                s.db.execute("UPDATE videos SET file=? WHERE id=?", (out, src["id"]))
-                s.db.commit()
-            src["file"] = out
+        self.free_comfy()
         self.set("idea", "Guardo il video e scrivo il commento...", 10)
-        try:
-            commento = agent.comment_on_video(s, src["file"])
-        except Exception as e:
-            s.log(f"Commento AI fallito: {e}")
-            commento = ""
-        if not commento:
+        if not src["file"] or not os.path.exists(src["file"]):
             s.set_comment(src["id"], "", "dropped")
-            return
-        s.set_comment(src["id"], commento, "pending")
-        s.log(f"Commento pronto per #{src['id']}: {commento[:80]}")
-        s.think("commento", f"Commento per video sorgente #{src['id']}", commento)
-
-    def publish_source(self, src):
-        """Pubblica il commento approvato sulla piattaforma (token da te, mai visto da me)."""
-        s = self.store
-        platform = (src.get("platform") or "tiktok").lower()
-        token = s.get_credential(f"{platform.upper()}_TOKEN", "")
-        if not token:
-            s.log(f"Nessun token {platform}: imposta {platform.upper()}_TOKEN e riprova")
-            s.set_published(src["id"])
+            s.set_status(src["id"], "failed")
             return
         try:
-            import publish
-            if platform == "tiktok":
-                publish.publish_tiktok(token, src["file"], src.get("comment") or "")
-            elif platform == "youtube":
-                publish.publish_youtube(token, src["file"], src.get("comment") or "")
-            else:
-                raise ValueError(f"Piattaforma non supportata: {platform}")
-            s.set_published(src["id"])
-            s.log(f"📤 Commento pubblicato su {platform}: #{src['id']}")
+            comment = agent.comment_on_video(s, src["file"], src["title"])
         except Exception as e:
-            s.log(f"Pubblicazione fallita #{src['id']}: {e}")
+            comment, error = "", str(e)
+        else:
+            error = "risposta vuota"
+        if not comment:          # di solito e' la scheda video occupata: il video resta, riprovo tra 5 minuti
+            self.comment_wait = time.time() + 300
+            s.log(f"Commento non riuscito per #{src['id']} ({error[:120]}): riprovo tra 5 minuti")
+            return
+        s.set_comment(src["id"], comment, "pending")
+        s.log(f"Commento pronto per #{src['id']}: {comment[:80]}")
+        s.think("commento", f"Commento per il video #{src['id']}", comment)
 
     def upscale_liked(self, v):
         """Bozza -> HD: Real-ESRGAN sul video gia' finito (audio e durata invariati). Solo per i video piaciuti."""
