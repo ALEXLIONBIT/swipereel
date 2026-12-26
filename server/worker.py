@@ -702,21 +702,29 @@ class Worker(threading.Thread):
         lines = textwrap.wrap(text, max_chars)[:3] or [text[:max_chars]]
         longest = max(len(l) for l in lines)
         font = max(22, min(int(h / 13), int(w * 0.88 / (longest * 0.60))))
-        txt = path + ".meme.txt"
+        txt, png = path + ".meme.txt", path + ".meme.png"
         with open(txt, "w") as f:
             f.write("\n".join(lines))
-        y = "h*0.07" if position != "bottom" else "h*0.76"
-        vf = (f"drawtext=fontfile={FONT}:textfile={txt}:fontsize={font}:fontcolor=white:borderw=5:bordercolor=black:"
-              f"line_spacing=6:expansion=none:x=(w-text_w)/2:y={y}")
+        # testo in PNG con PangoCairo: il vecchio drawtext non ha il fallback per le emoji (uscivano quadratini)
+        r = subprocess.run(["/usr/bin/python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "textpng.py"),
+                            txt, str(font), png], capture_output=True, text=True, timeout=60)
+        y = int(h * (0.76 if position == "bottom" else 0.07))
         tmp = path + ".meme" + (".png" if photo else ".mp4")
+        if r.returncode != 0 or not os.path.exists(png):
+            self.store.log("Testo meme non applicato (emoji): " + (r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "textpng"))
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(txt)
+            return path
+        ov = f"[0][1]overlay=(W-w)/2:{y}"
         if photo:
-            cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-vf", vf, "-frames:v", "1", tmp]
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-i", png, "-filter_complex", ov, "-frames:v", "1", tmp]
         else:
-            cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-vf", vf, "-c:v", "libx264", "-crf", "17",
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-i", png, "-filter_complex", ov, "-c:v", "libx264", "-crf", "17",
                    "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", tmp]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(txt)
+        for f in (txt, png):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(f)
         if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 10000:
             os.replace(tmp, path)
         else:
