@@ -17,7 +17,7 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 - **Scroll infinito**: scorri verso l'alto per passare oltre senza giudicare; i video non giudicati ritornano in un giro continuo, come su TikTok.
 - **🧠 Thinking**: cosa pensa e cosa fa l'agente in diretta (fase attuale, idea con il suo «perché» in prima persona, scene scritte per LTX, profilo dei tuoi gusti, errori). Tocca una scheda per leggerla tutta.
 - **❤️ Galleria dei preferiti**: i video salvati in una griglia con le miniature; tocca per guardarli, salvarli nella galleria del telefono o farli modificare dall'AI.
-- **Bozze e HD**: ogni video nasce come bozza (veloce). Solo se lo metti 👍 viene rifatto in alta qualità (1080p, Real-ESRGAN) in background.
+- **Bozze e HD**: ogni video nasce come bozza (veloce). Subito dopo viene portato in alta qualità (1080p, Nomos2 4x), prima di generarne un altro, così è già pronto da condividere.
 - **Durata variabile**: di base 10 secondi (2 clip da 5 s). Se l'idea è complicata, o la proposta chiede un video più lungo, l'agente sceglie 15 o 20 secondi (3 o 4 clip in catena). Più lungo significa più tempo di generazione e di HD.
 - **Regole dell'agente**: sei un ragazzo (niente look o trend femminili come base delle idee, salvo richiesta esplicita tua); vestiti sempre coperti e non rivelanti; esplosioni cinematografiche; audio semplice con un ritmo chiaro; proposte vaghe = una sola gag concreta e veloce sul tema esatto; il video parte con un busto nel colore del vestito e il primo quarto di secondo viene tagliato. Niente video su persone reali legate a reati gravi (la proposta viene segnata come non eseguita).
 - **Foto assurde**: ogni tanto, al posto del video, una foto folle (una mucca in ufficio, un rinoceronte volante) generata con Z-Image. Si giudicano nello stesso swipe; la quota si regola con `photo_share`. Se una proposta parla di «foto» o «immagini» (e non di «video»), o se l'idea lo richiede, la foto è **con la tua faccia** incollata su uno sfondo assurdo (es. un razzo sulla luna).
@@ -56,7 +56,7 @@ Il programma trova il PC con SwipeReel sulla rete (o usa `SwipeReel indirizzo:po
 | Cosa | Note |
 |---|---|
 | PC Linux con GPU NVIDIA | testato su RTX 5070 12 GB |
-| [Ollama](https://ollama.com) + un modello Qwen grande | di default `coffeemeist3r/qwen4-35b-iq2xxs`, cambiabile dal pannello |
+| [Ollama](https://ollama.com) + un modello Qwen grande | di default `coffeemeist3r/qwen4-35b-iq2xxs`, cambiabile dal pannello (anche con file `.gguf` per llama.cpp) |
 | ComfyUI + LTX 2.5 con gli script `long_video.py` / `ltx_gen.py` | **non inclusi in questo repository**: percorso con `LTX_TOOLS` (default `~/ltx-tools`) e Python di ComfyUI con `COMFY_PY` (default `~/comfyui-venv/bin/python`) |
 | ffmpeg, Python 3.10+ | `yt-dlp` facoltativo (link TikTok nelle proposte) |
 | Android 11+ | per l'app; per compilarla servono Android SDK e JDK 17/21 |

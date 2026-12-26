@@ -20,7 +20,7 @@ main{max-width:1100px;margin:0 auto;padding:20px;display:grid;grid-template-colu
 .faces button{position:absolute;top:4px;right:4px;border-radius:50%;width:24px;height:24px;padding:0;background:#000a;color:#fff;border:0;cursor:pointer}
 button,.btn{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:9px 14px;font:inherit;cursor:pointer}
 button.ghost{background:var(--line)}
-input[type=text],input[type=number],textarea{width:100%;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:9px;font:inherit}
+input[type=text],input[type=number],textarea,select.full,#model,#vision{width:100%;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:9px;font:inherit}
 textarea{min-height:76px;resize:vertical}label{display:block;color:var(--mut);font-size:13px;margin:10px 0 4px}
 .row{display:flex;gap:8px}.row>*{flex:1}.row button{flex:0}
 .mut{color:var(--mut)}.pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;background:var(--line);margin:2px 3px 0 0}
@@ -101,6 +101,12 @@ pre{white-space:pre-wrap;margin:0;font:12px/1.5 ui-monospace,monospace;color:var
  <div class="row"><div><label>Larghezza</label><input type="number" id="width" step="64"></div><div><label>Altezza</label><input type="number" id="height" step="64"></div></div>
  <div class="row" style="margin-top:10px"><button id="save">Salva impostazioni</button></div></section>
 
+<section class="card"><h2>🤖 Modelli</h2>
+ <label>Inventa le idee</label><select id="model"></select>
+ <label>Guarda foto e video</label><select id="vision"></select>
+ <p class="mut" style="font-size:13px">Modelli trovati su questo PC (Ollama e file .gguf per llama.cpp). Con llama.cpp il modello si ricarica a ogni richiesta, quindi è più lento; se non lo sa caricare, l'errore compare nel registro.</p>
+ <div class="row" style="align-items:center"><button id="modelSave" style="white-space:nowrap">Usa questi</button><span class="mut" id="modelMsg"></span></div></section>
+
 <section class="card"><h2>🧠 Cosa ha imparato l'agente</h2><pre id="profile" style="color:var(--tx)">Servono almeno 6 voti.</pre></section>
 <section class="card wide"><h2>Ultimi voti e motivi</h2><div id="hist"></div></section>
 <section class="card wide"><h2>🚩 Segnalazioni dal telefono</h2><div id="reps"><span class="mut">Nessuna segnalazione.</span></div></section>
@@ -115,7 +121,7 @@ window.fetch=(u,o={})=>{const h=new Headers(o.headers||{});if(TOK)h.set('X-Token
 const au=u=>TOK?u+(u.includes('?')?'&':'?')+'t='+encodeURIComponent(TOK):u;
 const api=(p,o)=>fetch('/api'+p,o).then(r=>r.json());
 const post=(p,b)=>api(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
-const NAMES={spento:'Agente spento',idea:'Qwen sta inventando la gag',video:'LTX sta generando il video',coda_piena:'In pausa: coda piena',serve_foto:'Carica una tua foto per iniziare',disco_pieno:'In pausa: disco quasi pieno',errore:'Errore, riprovo'};
+const NAMES={spento:'Agente spento',idea:'Sto inventando la gag',video:'LTX sta generando il video',coda_piena:'In pausa: coda piena',serve_foto:'Carica una tua foto per iniziare',disco_pieno:'In pausa: disco quasi pieno',errore:'Errore, riprovo'};
 async function refresh(){
  const s=await api('/status');$('on').checked=s.enabled;$('onl').textContent=s.enabled?'AGENTE ON':'AGENTE OFF';$('onl').style.color=s.enabled?'var(--ok)':'var(--bad)';
  $('state').textContent=(NAMES[s.state.phase]||s.state.phase)+(s.state.detail?' — '+s.state.detail:'');
@@ -144,6 +150,21 @@ $('file').onchange=async e=>{for(const f of e.target.files){const fd=new FormDat
 $('on').onchange=async e=>{await post('/enabled',{enabled:e.target.checked});refresh()};
 async function loadCfg(){const c=await api('/config');for(const k of ['notes','seconds','max_queue','width','height'])$(k).value=c[k];$('trM').value=c.trends_manual;$('srch').value=c.search_url}
 $('save').onclick=async()=>{await post('/config',{notes:$('notes').value,seconds:+$('seconds').value,max_queue:+$('max_queue').value,width:+$('width').value,height:+$('height').value});loadCfg()};
+async function loadModels(){const r=await api('/models');
+ $('modelSave').disabled=!r.models;
+ if(!r.models){$('modelMsg').textContent='Riavvia il server per scegliere il modello';return}
+ const fill=(sel,list,cur)=>{sel.replaceChildren();
+  for(const [b,label] of [['ollama','Ollama'],['llamacpp','llama.cpp']]){const items=list.filter(m=>m.backend===b);if(!items.length)continue;
+   const g=document.createElement('optgroup');g.label=label;
+   for(const m of items){const o=new Option(`${m.name} · ${m.size_gb} GB`,m.id);if(b==='llamacpp')o.title=m.id.slice(9);g.append(o)}
+   sel.append(g)}
+  if(!list.some(m=>m.id===cur))sel.append(new Option(cur+' (non trovato)',cur));
+  sel.value=cur};
+ fill($('model'),r.models,r.model);fill($('vision'),r.models.filter(m=>m.vision),r.vision_model)}
+$('modelSave').onclick=async()=>{
+ const res=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,vision_model:$('vision').value})});
+ const j=await res.json().catch(()=>({}));
+ $('modelMsg').textContent=res.ok?'Salvati':'Errore: '+(j.detail||res.status);setTimeout(()=>{$('modelMsg').textContent=''},4000);loadModels()};
 $('trSave').onclick=async()=>{await post('/config',{trends_manual:$('trM').value,search_url:$('srch').value});trends()};
 $('trRef').onclick=async()=>{const r=await fetch('/api/trends/refresh',{method:'POST'});if(!r.ok)alert('Prima inserisci l\'indirizzo SearXNG e salva.');else setTimeout(trends,15000)};
 async function trends(){const t=await api('/trends');$('trA').textContent=t.auto||'(nessun riassunto ancora)';$('trS').textContent=t.songs||'(nessuna classifica ancora scaricata)'}
@@ -195,6 +216,6 @@ $('tokSave').onclick=async()=>{
  if(!r.ok){const j=await r.json().catch(()=>({}));alert('Errore: '+(j.detail||r.status));return}
  $('tokMsg').textContent='Salvate (solo in data/)';setTimeout(()=>{$('tokMsg').textContent=''},3000);
 };
-faces();chars();loadCfg();pair();props();trends();music();hist();reps();refresh();srcList();
+faces();chars();loadCfg();loadModels();pair();props();trends();music();hist();reps();refresh();srcList();
 setInterval(refresh,3000);setInterval(()=>{props();hist();reps();srcList()},15000);
 </script></body></html>

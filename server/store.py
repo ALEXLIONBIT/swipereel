@@ -161,7 +161,7 @@ class Store:
             self.db.execute("UPDATE videos SET deleted=1 WHERE id=?", (vid,))
             self.db.commit()
 
-    # --- bozze -> alta qualita': solo i video piaciuti vengono rifatti in HD ---------------------
+    # --- bozze -> alta qualita': prima i piaciuti, poi quelli da giudicare ---------------------
     def request_hd(self, vid):
         """Dal tasto Scarica: questo elemento passa in testa alla coda dell'HD (e se un HD precedente era fallito, riprova)."""
         with self.lock:
@@ -179,12 +179,36 @@ class Store:
                 return dict(r)
             self.kv_set("hq_first", "")
         with self.lock:
-            r = self.db.execute("SELECT * FROM videos WHERE status='liked' AND COALESCE(kind,'video')<>'source' AND COALESCE(hq,0)=0 AND COALESCE(deleted,0)=0 ORDER BY voted LIMIT 1").fetchone()
-        return dict(r) if r else None
+            # prima i piaciuti, poi le bozze nell'ordine in cui le vedi sul telefono
+            r = self.db.execute("SELECT * FROM videos WHERE status IN ('liked','pending') AND COALESCE(kind,'video')<>'source' "
+                                "AND COALESCE(hq,0)=0 AND COALESCE(deleted,0)=0 AND file IS NOT NULL "
+                                "ORDER BY (status='liked') DESC, voted, id LIMIT 1").fetchone()
+        return dict(r) if r else self.next_redo()
 
-    def set_hq(self, vid, file, ok=True):
+    def next_redo(self):
+        """Vecchi HD dei preferiti da rifare (lista in kv 'hq_redo'): passano solo quando non c'e' altro in coda."""
+        ids = [int(x) for x in self.kv_get("hq_redo", "").split(",") if x]
+        while ids:
+            with self.lock:
+                r = self.db.execute("SELECT * FROM videos WHERE id=? AND status='liked' AND hq=1 AND COALESCE(deleted,0)=0 "
+                                    "AND file IS NOT NULL AND file NOT LIKE '%!_hd!_hd.mp4' ESCAPE '!'", (ids[0],)).fetchone()
+            if r:
+                return dict(r)
+            ids.pop(0)                              # gia' rifatto, fallito o eliminato
+            self.kv_set("hq_redo", ",".join(map(str, ids)))
+        return None
+
+    def set_hq(self, vid, file, was):
+        """Salva l'HD solo se il video e' ancora quello di partenza (dal telefono puoi votarlo nel frattempo)."""
         with self.lock:
-            self.db.execute("UPDATE videos SET file=?, hq=? WHERE id=?", (file, 1 if ok else -1, vid))
+            cur = self.db.execute("UPDATE videos SET file=?, hq=1 WHERE id=? AND file=? AND status IN ('liked','pending') "
+                                  "AND COALESCE(deleted,0)=0", (file, vid, was))
+            self.db.commit()
+            return cur.rowcount == 1
+
+    def fail_hq(self, vid):
+        with self.lock:
+            self.db.execute("UPDATE videos SET hq=-1 WHERE id=?", (vid,))
             self.db.commit()
 
     # --- schede trend / balli / musica: l'agente le elenca, tu rispondi con lo swipe -----------------

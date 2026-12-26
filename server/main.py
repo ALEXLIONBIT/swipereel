@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from PIL import Image, ImageOps
 
 import beat
+import llm
 import music
 import sfx
 import stt
@@ -149,7 +150,7 @@ async def set_timer(request: Request):
 
 
 EDITABLE = {"max_queue": int, "seconds": int, "width": int, "height": int, "notes": str, "model": str,
-            "min_free_gb": int, "trends_manual": str, "search_url": str, "photo_share": float}
+            "min_free_gb": int, "trends_manual": str, "search_url": str, "photo_share": float, "vision_model": str}
 
 
 @app.get("/api/config")
@@ -157,9 +158,33 @@ def get_config():
     return {k: store.cfg[k] for k in EDITABLE}
 
 
+@app.get("/api/models")
+def get_models():
+    """Modelli installati: Ollama e file .gguf per llama.cpp."""
+    models = llm.list_models(store.cfg)
+    ids = {m["id"] for m in models}
+    # Ollama elenca i nomi con ':latest', in configurazione puo' esserci il nome corto
+    current = {k: v + ":latest" if v not in ids and v + ":latest" in ids else v
+               for k, v in ((k, store.cfg[k]) for k in ("model", "vision_model"))}
+    return {**current, "models": models}
+
+
+def check_models(body):
+    """Accetto solo modelli che sono davvero sul PC: il nome finisce in un comando (llama-server)."""
+    changed = {k: str(body[k]) for k in ("model", "vision_model") if k in body and str(body[k]) != store.cfg[k]}
+    if not changed:
+        return
+    found = {m["id"]: m for m in llm.list_models(store.cfg)}
+    for k, v in changed.items():
+        if v not in found or (k == "vision_model" and not found[v]["vision"]):
+            raise HTTPException(400, f"modello non disponibile: {v}")
+        store.log(("Modello per le idee: " if k == "model" else "Modello che guarda foto e video: ") + found[v]["name"])
+
+
 @app.post("/api/config")
 async def set_config(request: Request):
     body = await request.json()
+    check_models(body)
     for k, cast in EDITABLE.items():
         if k in body:
             v = cast(body[k])

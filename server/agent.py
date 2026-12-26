@@ -1,6 +1,7 @@
 """L'agente creativo: Qwen (via Ollama) inventa le idee e impara dai pollici su/giù e dai motivi."""
 import base64, json, os, random, re, subprocess, time, urllib.request
 
+import llm
 import music
 import nsfw
 import sfx
@@ -182,15 +183,9 @@ def _real_music_query(store, mq, text):
     return w or mq
 
 
-def _chat(cfg, messages, temperature=1.0, num_predict=900):
-    body = {"model": cfg["model"], "messages": messages, "stream": False, "think": False,
-            "keep_alive": 0,   # scarica Qwen dalla VRAM appena finito: serve tutta a LTX
-            "options": {"temperature": temperature, "num_ctx": 6144, "num_predict": num_predict}}
-    req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(),
-                                 {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=1500) as r:
-        out = json.loads(r.read())["message"]["content"]
-    return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+def _chat(cfg, messages, temperature=1.0, num_predict=900, fmt=None):
+    """Chiede al modello scelto nel pannello (Ollama o llama.cpp): vedi llm.py."""
+    return llm.chat(cfg, messages, temperature, num_predict, fmt)
 
 
 def _fmt(votes):
@@ -307,7 +302,7 @@ Reply ONLY with a JSON object: {"kind": "specific" | "general", "instruction": "
 
 def classify_proposal(store, text):
     """Capisce se una proposta e' un video preciso oppure un'indicazione generale sui video che vuole (finisce nelle note)."""
-    raw = _chat(store.cfg, [{"role": "system", "content": CLASSIFY}, {"role": "user", "content": text}], 0.2, 250)
+    raw = _chat(store.cfg, [{"role": "system", "content": CLASSIFY}, {"role": "user", "content": text}], 0.2, 250, "json")
     d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     if d.get("kind") == "general" and str(d.get("instruction") or "").strip():
         return {"general": True, "instruction": str(d["instruction"]).strip()[:400], "reply": str(d.get("reply") or "").strip()[:300]}
@@ -377,7 +372,7 @@ def make_edit_plan(store, proposal, duration):
     last = None
     for _ in range(3):
         try:
-            raw = _chat(store.cfg, [{"role": "system", "content": EDIT_SYSTEM}, {"role": "user", "content": msg}], 0.5, 700)
+            raw = _chat(store.cfg, [{"role": "system", "content": EDIT_SYSTEM}, {"role": "user", "content": msg}], 0.5, 700, "json")
             d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
             mt, mq, mstart = _music_fields(d)
             if not mt and not mq:
@@ -448,6 +443,7 @@ Rules:
 - No text or captions inside the image, no real celebrities or politicians, no nudity, no gore.
 - MEME TEXT (real text added later with ffmpeg, NOT by the image model): "meme_text" = ONE short Italian caption in TikTok meme style that matches the photo and makes it funnier (max 45 characters, no emoji, no hashtags), e.g. "POV: il colloquio è andato bene". It is drawn in big white letters with a black outline; "meme_position" = "top" or "bottom". Leave "meme_text" empty only if no caption helps. Never put words inside the "prompt".
 - Every photo must be completely different in subject and setting from the recent ones.
+- Title, description, prompt, scene and meme_text must describe the same single premise. Everything the title promises must be visible in the picture. One simple cause and effect, no unrelated extra events.
 - WITH THE VIEWER IN IT: if the viewer's request says "con me"/"io" (or you decide so), set "with_me": true. Then the viewer's own head is pasted into the foreground (centre of the frame, head and shoulders, big) on top of a BACKDROP image that you describe in "scene": the absurd place and objects only (e.g. a huge rocket standing on the moon, craters, Earth in the sky), with NOBODY in it and an open uncluttered centre of the frame. The viewer is a young MAN; clothes are ALWAYS covering and playful (e.g. a white astronaut suit); pick the colour of the clothes in "torso" as [r,g,b]. For "with_me": false use "prompt" as usual and leave "scene" empty.
 - SECONDARY CHARACTERS (optional): the user may define extra characters (the dog, friends, other people...). They are OPTIONAL: include one only when it makes the photo funnier or the request names them; most photos use none. If used, put their ids in "characters" and describe them concretely in "prompt" (and in "scene" when with_me is true), leaving the viewer as the protagonist. If with_me is false and a secondary character is used, "prompt" describes the whole photo including that character.
 Reply with ONLY a JSON object: {"title": "short catchy title in Italian", "description": "one Italian sentence: what the photo shows (masculine forms if it shows the viewer)", "why": "1-2 sentences IN ITALIAN, first person: why you think this will make them laugh", "tags": ["3 short english tags"], "meme_text": "short Italian meme caption or empty string", "meme_position": "top", "with_me": false, "characters": [], "scene": "(only if with_me) English backdrop description, 15-40 words, no people except selected secondary characters", "torso": [255, 255, 255], "prompt": "English image-generation prompt, 40-80 words: subject, action, setting, camera, light, 'photorealistic vertical photo' (when with_me, a short description of the backdrop)"}"""
@@ -487,7 +483,7 @@ def make_photo_idea(store, proposal=None, can_use_face=True, with_chars=True):
     last = None
     for _ in range(3):
         try:
-            raw = _chat(cfg, [{"role": "system", "content": PHOTO_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}])
+            raw = _chat(cfg, [{"role": "system", "content": PHOTO_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}], fmt="json")
             d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
             prompt = str(d["prompt"]).strip()
             if len(prompt) < 30:
@@ -562,7 +558,7 @@ def make_trend_cards(store, n=6):
            + "Do NOT repeat any of these titles: " + "; ".join(store.known_trend_titles()) + "\n"
            "Reply with ONLY a JSON array: [{\"kind\": \"music\" | \"dance\" | \"trend\", \"title\": \"...\", \"genre\": \"...\", "
            "\"bpm\": 0, \"description\": \"...\"}]")
-    raw = _chat(store.cfg, [{"role": "user", "content": msg}], 0.9, 1000)
+    raw = _chat(store.cfg, [{"role": "user", "content": msg}], 0.9, 1000, {"type": "array", "items": {"type": "object"}})
     arr = json.loads(re.search(r"\[.*\]", raw, re.S).group(0))
     added, songs = [], []
     for c in arr[:n]:
@@ -585,6 +581,7 @@ DOG_SYSTEM = """You write ONE funny 10-second vertical TikTok whose ONLY protago
 THE DOG IS THE JOKE and THE DOG MOVES: it falls, jumps, runs, lands, sits, lies down, rolls, shakes, chases something... The first and the last frame must show a DIFFERENT pose and place in the image. Change pose, place and action every time.
 One continuous shot, no cuts. clip1 = 0-5 s, clip2 = 5-10 s: a clear action from the start pose to the end pose, then a punchline. Call it only "the dog" and never describe its breed or coat colours.
 If the request asks the dog to say something, or a short line makes it funnier, put the exact words in "speech" (max 6 words), otherwise "".
+Title, description, scene, start, end, clip1, clip2 and meme_text must describe the same single premise. Everything the title promises must be visible in the first frame (start). Each clip must show one simple cause and effect directly following the previous clip.
 NEVER any written text, signs, captions, overlays, labels or speech bubbles inside the video (the caption is added afterwards from meme_text).
 Reply with ONLY a JSON object: {"title": "short Italian title", "description": "one Italian sentence", "scene": "English, place, weather and light, 10-25 words, no animals", "start": "English, 15-30 words: dog's body pose and what is around it in the FIRST frame", "end": "English, 15-30 words: dog's body pose and surroundings in the LAST frame", "outfit": "English, one accessory the dog wears such as 'a red Santa hat with white trim', or empty", "speech": "", "clip1": "English, 50-90 words, second by second, ending with 'Sound: ...'", "clip2": "English, 50-90 words, ending with 'Sound: ...'", "meme_text": "short Italian caption", "music_query": "Artist - Title of a real trending song, or empty"}"""
 
@@ -606,7 +603,7 @@ def make_dog_idea(store, dog, proposal=None):
     last = None
     for _ in range(3):
         try:
-            raw = _chat(store.cfg, [{"role": "system", "content": DOG_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}], 1.0, 900)
+            raw = _chat(store.cfg, [{"role": "system", "content": DOG_SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}], 1.0, 900, "json")
             d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
             clip1, clip2 = _no_written(str(d["clip1"]).strip()), _no_written(str(d["clip2"]).strip())
             if len(clip1) < 40 or len(clip2) < 40:
@@ -725,7 +722,7 @@ def make_idea(store, proposal=None, face_desc=""):
     last, hint = None, ""
     for attempt in range(3):
         try:
-            raw = _chat(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(parts) + hint}], 1.0, 1500)
+            raw = _chat(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(parts) + hint}], 1.0, 1500, "json")
             d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
             clip1, clip2 = str(d["clip1"]).strip(), str(d["clip2"]).strip()
             if len(clip1) < 40 or len(clip2) < 40:

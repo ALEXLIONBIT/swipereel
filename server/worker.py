@@ -13,9 +13,12 @@ PY = os.path.expanduser(os.environ.get("COMFY_PY", "~/comfyui-venv/bin/python"))
 EDGE = os.path.join(LTX_TOOLS, "venv_tts/bin/edge-tts")     # voce narrante (facoltativa)
 UPSCALE = os.path.join(LTX_TOOLS, "upscale_video.sh")
 UPSCALE_IMG = os.path.join(LTX_TOOLS, "upscale_image.sh")
+# stesso modello per video (e' il predefinito di upscale_video.py) e foto
+UPSCALE_MODEL = os.path.expanduser("~/ComfyUI/models/upscale_models/4xNomos2_realplksr_dysample.pth")
 MAKE_IMAGE = os.path.join(LTX_TOOLS, "make_image.sh")        # Z-Image Turbo (sfondi)
 COMPOSE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compose.py")
 CUTS = os.path.join(os.path.dirname(FACES), "cutouts")
+OLD_HD = os.path.join(os.path.dirname(FACES), "vecchi_hd")    # i vecchi HD a 608x1080, dopo il rifacimento
 CLOSE = (" Framing: medium close-up on the person and the action, handheld; the face stays recognisable and the same throughout. "
          "The person is busy with the action and looks at what is happening, not posing or smiling at the camera; expression fits the moment.")
 CLOSE_WIDE = (" Framing: medium shot from the thighs up, the whole upper body and arms stay visible and in focus for the whole clip; "
@@ -135,7 +138,7 @@ class Worker(threading.Thread):
         if s.expire_trendcards():
             s.log("Domande trend senza risposta: scadute, vado avanti da solo")
         hq = s.next_hq()
-        if hq:                                      # i video piaciuti passano da bozza ad alta qualita'
+        if hq:                                      # piaciuti e bozze passano in alta qualita' prima di generare altro
             return self.upscale_liked(hq)
         src = s.next_source() if time.time() >= self.comment_wait else None
         if src:                                     # un link incollato da te: scrivo il commento
@@ -151,7 +154,7 @@ class Worker(threading.Thread):
 
         # 1) idea
         self.free_comfy()
-        self.set("idea", "Qwen sta inventando una gag...")
+        self.set("idea", "L'agente sta inventando una gag...")
         try:
             agent.update_profile(s)
         except Exception as e:
@@ -166,7 +169,7 @@ class Worker(threading.Thread):
                 agent.make_trend_cards(s)
             except Exception as e:
                 s.log(f"Elenco trend fallito: {e}")
-            self.set("idea", "Qwen sta inventando una gag...")
+            self.set("idea", "L'agente sta inventando una gag...")
         prop = s.next_proposal()        # le proposte dell'utente passano davanti a tutto
         if prop and prop.get("source"):                      # proposta di MONTAGGIO di un video esistente
             if os.path.exists(prop["source"]):
@@ -227,7 +230,7 @@ class Worker(threading.Thread):
                 "\n\n🛠️ Post-produzione ffmpeg: " +
                 ("sostituisco l'audio con la canzone vera" if (idea.get("music_track") or idea.get("music_query")) else "audio del modello invariato") +
                 ("; brucio il testo meme nel video" if idea.get("meme_text") else "") +
-                "; dopo il tuo 👍 rifaccio in HD 1080p")
+                "; poi lo porto subito in HD 1080p")
         if not cfg["enabled"]:
             return
 
@@ -304,7 +307,7 @@ class Worker(threading.Thread):
     def make_photo(self, prop=None):
         """Foto assurda (mucche in ufficio, rinoceronti volanti, te sulla luna...): Z-Image Turbo, ~15 s.
         Con 'with_me' la TUA testa viene incollata sopra lo sfondo assurdo, come nel fotogramma di partenza dei video.
-        Bozza ora, HD solo se ti piace."""
+        Bozza ora, HD subito dopo."""
         s = self.store
         dog, mode = self.dog_mode(prop)
         if mode == "star":
@@ -425,22 +428,22 @@ class Worker(threading.Thread):
         s.think("commento", f"Commento per il video #{src['id']}", comment)
 
     def upscale_liked(self, v):
-        """Bozza -> HD: Real-ESRGAN sul video gia' finito (audio e durata invariati). Solo per i video piaciuti."""
+        """Bozza -> HD: Nomos2 4x sul video gia' finito (audio e durata invariati). Per piaciuti e bozze da giudicare."""
         s = self.store
         src = v["file"]
         if not src or not os.path.exists(src):
-            s.set_hq(v["id"], src, ok=False)
+            s.fail_hq(v["id"])
             return
         photo = v.get("kind") == "photo"
         dst = os.path.splitext(src)[0] + ("_hd.png" if photo else "_hd.mp4")
         if os.path.exists(dst):
             os.remove(dst)
-        s.think("hd", f"Alta qualità: {v['title']}", ("Ti è piaciuto" if v.get("status") == "liked" else "Hai premuto Scarica")
-                + ": lo rifaccio in HD (da bozza a 1080p).")
+        s.think("hd", f"Alta qualità: {v['title']}", ("Ti è piaciuto: lo" if v.get("status") == "liked" else "Bozza pronta: la")
+                + " porto in HD (1080p), così è pronta da condividere.")
         self.set("video", f"Alta qualità: {v['title']}", 0)
         try:
             if photo:
-                r = subprocess.run([UPSCALE_IMG, src, dst], capture_output=True, text=True, timeout=900)
+                r = subprocess.run([UPSCALE_IMG, src, dst, "--model", UPSCALE_MODEL], capture_output=True, text=True, timeout=900)
                 out = dst if r.returncode == 0 and os.path.exists(dst) else None
                 if not out:
                     raise RuntimeError("upscale foto fallito: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
@@ -448,13 +451,30 @@ class Worker(threading.Thread):
                 out = self.run_long([UPSCALE, src, dst], dst)
         except Exception as e:
             s.log(f"HD fallito per #{v['id']}: {e}")
-            s.set_hq(v["id"], src, ok=False)           # non riprovo all'infinito: resta la bozza
-            return
+            if "VRAM resta occupata" in str(e):         # la scheda video e' di qualcun altro: riprovo, non segno fallito
+                return self.sleep(60)
+            if (s.get(v["id"]) or {}).get("file") == src and os.path.exists(src):
+                s.fail_hq(v["id"])                      # non riprovo all'infinito: resta la bozza
+            return                                      # votata a meta' lavoro: riprova al giro dopo
         if out is None:                                 # spento a meta' lavoro: riprova dopo
             return
-        s.set_hq(v["id"], out)
+        self.errors = 0
+        if not os.path.exists(src):                     # il voto sta spostando o cancellando il file
+            time.sleep(1)
+        while not s.set_hq(v["id"], out, was=src):
+            now = s.get(v["id"]) or {}
+            if now.get("status") not in ("liked", "pending") or now.get("deleted") or now.get("file") in (None, src):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(out)                      # scartata nel frattempo: l'HD non serve
+                return
+            src = now["file"]                           # piaciuta: l'HD la segue nei preferiti
+            out = shutil.move(out, os.path.join(os.path.dirname(src), os.path.basename(out)))
         with contextlib.suppress(FileNotFoundError):
-            os.remove(src)
+            if src.endswith("_hd.mp4"):                 # rifacimento di un vecchio HD: lo tengo da parte
+                os.makedirs(OLD_HD, exist_ok=True)
+                shutil.move(src, os.path.join(OLD_HD, os.path.basename(src)))
+            else:
+                os.remove(src)
         s.log(f"HD pronto #{v['id']}: {v['title']}")
 
     def pet_cutouts(self, idea):
@@ -573,7 +593,7 @@ class Worker(threading.Thread):
             return None
         self.store.think("render", "Passo a MiniMax H3: genero il video" if cfg.get("engine", "h3") == "h3" else "Passo a LTX: genero il video",
                          f"Foto usata: {os.path.basename(face or start)}{' (composta con la scena)' if start != face else ''}\nDurata: {idea['seconds']} s, {cfg['width']}x{cfg['height']}. "
-                         "Scarico Qwen dalla GPU e accendo ComfyUI.")
+                         "Libero la GPU e accendo ComfyUI.")
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
         clips = [idea["clip1"], idea["clip2"]] + list(idea["extra"])
         if idea.get("dog_star"):
@@ -750,7 +770,7 @@ class Worker(threading.Thread):
                 dur, has_audio = 5.0, False   # immagine: durata fittizia per piano, niente audio
             else:
                 dur, has_audio = self.probe(src)
-            self.set("idea", "Qwen pianifica il montaggio...")
+            self.set("idea", "Il modello pianifica il montaggio...")
             plan = agent.make_edit_plan(s, prop, dur)
             s.log(f"Montaggio: {plan['title']} ({'ri-rendering AI' if plan['restyle_prompt'] else 'solo montaggio'})")
             s.think("montaggio", "Piano di montaggio: " + plan["title"],
