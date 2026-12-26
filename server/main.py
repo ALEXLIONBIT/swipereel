@@ -582,11 +582,11 @@ def add_proposal(text: str = Form(""), audio: UploadFile = File(None), video: Up
     text = text.strip()
     source = ""
     if video is not None:
-        source = os.path.join(SOURCE_DIR, f"src_{int(time.time())}.mp4")
+        source = os.path.join(SOURCE_DIR, f"src_{time.time_ns()}.mp4")
         with open(source, "wb") as f:
             shutil.copyfileobj(video.file, f)
     elif image is not None:
-        source = os.path.join(SOURCE_DIR, f"src_{int(time.time())}.jpg")
+        source = os.path.join(SOURCE_DIR, f"src_{time.time_ns()}.jpg")
         with open(source, "wb") as f:
             shutil.copyfileobj(image.file, f)
     elif source_id:
@@ -615,7 +615,7 @@ def add_proposal(text: str = Form(""), audio: UploadFile = File(None), video: Up
     if m:
         ref = trends.tiktok_reference(m.group(0))
     pid = store.add_proposal(text[:800] or "Montaggio automatico", ref, source, type)
-    store.log(f"Proposta #{pid}{' (montaggio)' if source else ''} [{type}]: {text[:80]}")
+    store.log(f"Proposta #{pid}{(' (copia con te)' if type == 'copia' else ' (montaggio)') if source else ''} [{type}]: {text[:80]}")
     return {"id": pid, "text": text, "reference": ref, "edit": bool(source), "type": type}
 
 

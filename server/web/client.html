@@ -41,6 +41,7 @@ input[type=text],textarea{width:100%}textarea{min-height:90px}
  <button id="bProp" title="Proponi un video o una foto">💡</button>
  <button id="bRep" title="Segnala un problema">🚩</button>
  <button id="bLiked" title="Preferiti">❤️</button>
+ <button id="bCopy" title="Copia un video con te">📋</button>
  <button id="bShare" title="Condividi">📤</button>
  <button id="bTimer" title="Timer dell'agente">⏰</button>
  <button id="bThink" title="Cosa pensa l'agente">🧠</button>
@@ -238,6 +239,16 @@ $('bProp').onclick=()=>{
   try{await form('/proposals',{text:text.value,type:photo.checked?'photo':'video'});$('dlg').close()}catch(e){err.textContent='⚠️ '+e.message}}})]);
 };
 
+$('bCopy').onclick=()=>{
+ const f=el('input',{type:'file',accept:'video/*',multiple:true});
+ f.onchange=async()=>{
+  const vids=[...f.files]; if(!vids.length)return;
+  let ok=0,bad=0;
+  for(const v of vids){try{await form('/proposals',{text:'',type:'copia',video:v});ok++}catch(e){bad++}}
+  toast('Copia con te: '+ok+' video in coda'+(bad?', '+bad+' falliti':'')+' ✓ (accendi l\'agente se è spento)');
+ };
+ f.click();
+};
 $('bRep').onclick=()=>{
  const it=items[pos],text=el('textarea',{placeholder:'Cosa non va?'}),err=el('p',{className:'mut'});
  const about=el('input',{type:'checkbox'});

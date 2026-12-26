@@ -71,7 +71,7 @@ import java.util.Set;
 public class MainActivity extends Activity {
     static final int BG = 0xFF0F1115, CARD = 0xFF181B22, LINE = 0xFF2A2F3B, ACC = 0xFF7C5CFF, OK = 0xFF3DDC84,
             BAD = 0xFFFF5D6C, MUT = 0xFF8B93A7;
-    static final int REQ_MIC = 7, REQ_VIDEO = 8, REQ_NOTIF = 9, REQ_DASH_FILE = 10;
+    static final int REQ_MIC = 7, REQ_VIDEO = 8, REQ_NOTIF = 9, REQ_DASH_FILE = 10, REQ_COPY = 11;
     static volatile boolean foreground;     // l'app e' aperta davanti a te: niente squilli
     static final int DIALOG = android.R.style.Theme_DeviceDefault_Dialog_Alert;
 
@@ -418,12 +418,13 @@ public class MainActivity extends Activity {
         LinearLayout btnRow = hbox();
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
         btnRow.setPadding(0, dp(4), 0, dp(4));
-        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️"), bShare = iconBtn("📤");
+        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️"), bCopy = iconBtn("📋"), bShare = iconBtn("📤");
         bThink.setOnClickListener(v -> showThinking());
         bRep.setOnClickListener(v -> showReport());
         bProp.setOnClickListener(v -> showProposal(0, ""));
         bLiked.setOnClickListener(v -> showLiked());
         bSet.setOnClickListener(v -> showSettings());
+        bCopy.setOnClickListener(v -> pickCopyVideos());
         bShare.setOnClickListener(v -> {
             android.util.Log.d("SwipeReel", "Share button clicked, current=" + current);
             if (current != null) showShareDialog(current);
@@ -434,6 +435,7 @@ public class MainActivity extends Activity {
         btnRow.addView(bProp);
         btnRow.addView(bLiked);
         btnRow.addView(bSet);
+        btnRow.addView(bCopy);
         btnRow.addView(bShare);
         btnScroll.addView(btnRow);
         bar.addView(btnScroll, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1433,6 +1435,18 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (req == REQ_COPY) {
+            if (res != RESULT_OK || data == null) return;
+            List<Uri> uris = new ArrayList<>();
+            ClipData cp = data.getClipData();
+            if (cp != null && cp.getItemCount() > 0) {
+                for (int i = 0; i < cp.getItemCount(); i++) uris.add(cp.getItemAt(i).getUri());
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) copyVideos(uris);
+            return;
+        }
         if (req != REQ_VIDEO || res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         String mime = getContentResolver().getType(uri);
@@ -1457,6 +1471,48 @@ public class MainActivity extends Activity {
             } else {
                 attachedImage = f;
                 if (attachBtn != null) { attachBtn.setText("📎 Foto allegata ✓"); attachBtn.setBackground(rounded(OK, 12)); }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ copia con me (video dalla galleria)
+    void pickCopyVideos() {
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.setType("video/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(Intent.createChooser(i, "Scegli video da copiare con te"), REQ_COPY);
+    }
+
+    /** Copia uno o piu' video dalla galleria: l'AI li guarda e li rifa' con te protagonista (stessa scena/azione). */
+    void copyVideos(List<Uri> uris) {
+        int n = uris.size();
+        toast("Copia con te: preparo " + n + (n == 1 ? " video..." : " video..."));
+        Api.async(() -> {
+            List<File> files = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                File f = new File(getCacheDir(), "copia_" + System.currentTimeMillis() + "_" + i + ".mp4");
+                try (InputStream in = getContentResolver().openInputStream(uris.get(i)); OutputStream out = new FileOutputStream(f)) {
+                    byte[] b = new byte[65536]; int k;
+                    while ((k = in.read(b)) > 0) out.write(b, 0, k);
+                }
+                files.add(f);
+            }
+            return files;
+        }, (files, e) -> {
+            if (e != null) { toast("Non riesco a leggere i video: " + e.getMessage()); return; }
+            final int[] done = {0}, fail = {0};
+            for (File f : files) {
+                Map<String, String> fields = new HashMap<>();
+                fields.put("text", "");
+                fields.put("type", "copia");
+                Api.async(() -> Api.postMultipart("/api/proposals", fields, "audio", null, "video", f, "image", null), (r, err) -> {
+                    f.delete();
+                    if (err == null) done[0]++; else fail[0]++;
+                    if (done[0] + fail[0] == files.size()) {
+                        toast("Copia con te: " + done[0] + " video in coda" + (fail[0] > 0 ? ", " + fail[0] + " falliti" : "")
+                                + " ✓ (accendi l'agente se è spento)");
+                    }
+                });
             }
         });
     }

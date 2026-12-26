@@ -4,6 +4,7 @@ import contextlib, glob, json, mimetypes, os, random, re, shutil, signal, subpro
 import agent
 import music
 import nsfw
+import stt
 import trends
 from store import FACES, VIDEOS, CHARACTERS
 
@@ -171,6 +172,34 @@ class Worker(threading.Thread):
                 s.log(f"Elenco trend fallito: {e}")
             self.set("idea", "L'agente sta inventando una gag...")
         prop = s.next_proposal()        # le proposte dell'utente passano davanti a tutto
+        if prop and prop.get("source") and prop.get("type") == "copia":
+            # "Copia con me": guardo e ascolto il video allegato e lo rifaccio con te protagonista
+            if not os.path.exists(prop["source"]):
+                s.finish_proposal(prop["id"], status="failed")
+                raise RuntimeError("Il video da copiare non esiste piu'")
+            try:
+                self.set("idea", "Guardo il video da copiare...")
+                desc = agent.describe_video(s, prop["source"])
+                try:
+                    dur = self.probe(prop["source"])[0]
+                except Exception:
+                    dur = 10.0
+                try:
+                    heard = stt.transcribe(prop["source"])[:300]
+                except Exception as e:
+                    heard = ""
+                    s.log(f"Audio del video da copiare non trascritto: {e}")
+                agent.learn_from_video(s, desc, heard)
+                secs = max(3, min(20, int(round(dur))))     # di default i video mandati sono corti: copia corta come l'originale
+                prop["text"] = (f"Ricrea questo video con ME come protagonista (stessa scena, stessa azione, stesso ritmo). "
+                                f"Durata originale: {secs} secondi, tieni la copia corta come l'originale. Descrizione del video: " + desc +
+                                (f" Audio/parole nel video: {heard}" if heard else "") +
+                                " Se riconosci la canzone o il trend del video, usa la stessa musica/trend.")
+                s.log(f"Copia video #{prop['id']} ({secs}s): {desc[:100]}")
+                prop["source"] = ""
+            except Exception:
+                s.finish_proposal(prop["id"], status="failed")
+                raise
         if prop and prop.get("source"):                      # proposta di MONTAGGIO di un video esistente
             if os.path.exists(prop["source"]):
                 return self.edit_proposal(prop)
@@ -179,19 +208,22 @@ class Worker(threading.Thread):
         if prop and not prop.get("source"):                  # richiesta di un video preciso oppure indicazione generale?
             if prop.get("type") == "photo":
                 return self.make_photo(prop)            # proposta esplicita per una foto
-            try:
-                verdict = agent.classify_proposal(s, prop["text"])
-            except Exception as e:
-                s.log(f"Classificazione proposta fallita: {e}")
-                verdict = {"general": False}
-            if verdict.get("general"):
-                return self.save_preference(prop, verdict)
+            if prop.get("type") != "copia":             # "copia con me": e' un video preciso, non un'indicazione generale
+                try:
+                    verdict = agent.classify_proposal(s, prop["text"])
+                except Exception as e:
+                    s.log(f"Classificazione proposta fallita: {e}")
+                    verdict = {"general": False}
+                if verdict.get("general"):
+                    return self.save_preference(prop, verdict)
         if prop and not prop.get("source") and self.wants_photo(prop["text"]):
             return self.make_photo(prop)            # la tua proposta chiede una foto/immagine
         if not prop and random.random() < s.cfg.get("photo_share", 0.3):       # ogni tanto una FOTO assurda invece del video
             return self.make_photo()
         # protagonista sei TU; ogni tanto il cane. Mai persone inventate al posto tuo.
         dog, mode = self.dog_mode(prop)
+        if prop and prop.get("type") == "copia" and mode == "star":
+            mode = "cameo"                          # copia con me: protagonista sempre l'utente
         face = None if mode == "star" else random.choice(self.faces())      # la stessa foto per l'idea e per il video
         desc = ""
         if face:

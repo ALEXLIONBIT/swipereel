@@ -536,6 +536,44 @@ def comment_on_video(store, path, title=""):
     return txt.strip().strip('"«»').strip()[:220]
 
 
+def describe_video(store, path):
+    """Guarda i fotogrammi di un video e racconta in inglese cosa succede, per rifarlo con l'utente protagonista."""
+    imgs = [base64.b64encode(open(f, "rb").read()).decode() for f in nsfw.frames(path, n=5)]
+    cfg = store.cfg
+    ask = ("These are frames from a short video. Describe in English what happens: subject, action, setting, "
+           "camera framing, on-screen text if readable. 2-4 concrete sentences. Describe the scene so it can be "
+           "recreated with a different main character: do NOT describe the person's face or identity, refer to them as 'the person'.")
+    body = {"model": cfg.get("vision_model", "qwen3-vl:30b-a3b"), "stream": False, "think": False, "keep_alive": 0,
+            "messages": [{"role": "user", "content": ask, "images": imgs}],
+            "options": {"temperature": 0.4, "num_predict": 260, "num_ctx": 8192,
+                        "num_gpu": int(cfg.get("vision_gpu_layers", 18))}}
+    req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=1200) as resp:
+                return json.loads(resp.read())["message"]["content"].strip()[:900]
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(8)
+
+
+def learn_from_video(store, desc, heard=""):
+    """Impara trend/musica da un video mandato dall'utente: li aggiunge ai trend noti per i video futuri."""
+    try:
+        ask = ("Video described: " + desc + ("\nAudio/lyrics heard: " + heard if heard else "") +
+               "\nIn one short English line write: FORMAT/TREND: <dance/format/challenge or none> | SONG: <song title, "
+               "or unknown if the audio does not clearly identify it> | HOW: <how to reuse it with the same music style>. "
+               "Never invent a song title.")
+        line = _chat(store.cfg, [{"role": "user", "content": ask}], 0.3, 120).strip().splitlines()[0][:300]
+    except Exception:
+        line = desc[:200]
+    old = store.kv_get("trends_learned", "").strip()
+    lines = ([l for l in old.splitlines() if l.strip()] + ["- " + line])[-12:]
+    store.kv_set("trends_learned", "\n".join(lines))
+
+
 def make_trend_cards(store, n=6):
     """Qwen elenca canzoni vere di tendenza (phonk, funk, natale...), balli e trend. Tu rispondi con lo swipe (piace / non piace)."""
     import trends

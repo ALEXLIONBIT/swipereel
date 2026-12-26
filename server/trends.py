@@ -145,6 +145,9 @@ def current(store):
         parts.append("Trends chosen by the user:\n" + store.cfg["trends_manual"].strip())
     if store.kv_get("trends_auto"):
         parts.append("Trends found by web search:\n" + store.kv_get("trends_auto"))
+    if store.kv_get("trends_learned"):
+        parts.append("Trends/music learned from videos the user sent (reuse the format/music when it fits):\n" +
+                     store.kv_get("trends_learned"))
     return "\n\n".join(parts)
 
 
