@@ -172,16 +172,16 @@ class Worker(threading.Thread):
                 s.log(f"Elenco trend fallito: {e}")
             self.set("idea", "L'agente sta inventando una gag...")
         prop = s.next_proposal()        # le proposte dell'utente passano davanti a tutto
-        copy_audio = ""
+        copy_audio, copy_desc, copy_dur = "", "", 0.0
         if prop and prop.get("source") and prop.get("type") == "copia":
-            # "Copia con me": guardo e ascolto il video allegato e lo rifaccio con te protagonista
+            # "Copia con me": copia esatta del video (stessa scena, stesso ballo, stesso audio) con te protagonista
             copy_audio = prop["source"]                 # il video finale terra' l'audio originale del video copiato
             if not os.path.exists(prop["source"]):
                 s.finish_proposal(prop["id"], status="failed")
                 raise RuntimeError("Il video da copiare non esiste piu'")
             try:
                 self.set("idea", "Guardo il video da copiare...")
-                desc = agent.describe_video(s, prop["source"])
+                desc = agent.describe_video(s, prop["source"], copy=True)
                 try:
                     dur = self.probe(prop["source"])[0]
                 except Exception:
@@ -192,12 +192,9 @@ class Worker(threading.Thread):
                     heard = ""
                     s.log(f"Audio del video da copiare non trascritto: {e}")
                 agent.learn_from_video(s, desc, heard)
-                secs = max(3, min(20, int(round(dur))))     # di default i video mandati sono corti: copia corta come l'originale
-                prop["text"] = (f"Ricrea questo video con ME come protagonista (stessa scena, stessa azione, stesso ritmo). "
-                                f"Durata originale: {secs} secondi, tieni la copia corta come l'originale. Descrizione del video: " + desc +
-                                (f" Audio/parole nel video: {heard}" if heard else "") +
-                                " Se riconosci la canzone o il trend del video, usa la stessa musica/trend.")
-                s.log(f"Copia video #{prop['id']} ({secs}s): {desc[:100]}")
+                copy_desc, copy_dur = desc, max(3.0, min(60.0, float(dur)))
+                s.log(f"Copia video #{prop['id']} ({copy_dur:.1f}s): {desc[:100]}")
+                prop["text"] = "Copia con me del video allegato"
                 prop["source"] = ""
             except Exception:
                 s.finish_proposal(prop["id"], status="failed")
@@ -234,16 +231,20 @@ class Worker(threading.Thread):
             except Exception as e:
                 s.log(f"Descrizione della foto non riuscita: {e}")
         try:
-            idea = agent.make_dog_idea(s, dog, prop) if mode == "star" else agent.make_idea(s, prop, desc)
+            if copy_desc:
+                idea = agent.make_copy_idea(copy_desc, desc, face, copy_dur, copy_audio)
+            else:
+                idea = agent.make_dog_idea(s, dog, prop) if mode == "star" else agent.make_idea(s, prop, desc)
         except Exception:
             if prop:
                 s.finish_proposal(prop["id"], status="failed")
             raise
-        if copy_audio:
+        if copy_audio and not idea.get("copy_audio"):
             idea["copy_audio"] = copy_audio
         s.log(f"Idea{' (tua proposta)' if prop else ''}: {idea['title']}")
         tags = lambda: " #".join(idea["tags"])
-        plan_lines = ["⏱️ Durata: " + str(idea["seconds"]) + " secondi (" + str(2 + len(idea["extra"])) + " scene da 5 s)",
+        plan_lines = [("⏱️ Durata: " + str(idea["seconds"]) + " secondi (copia esatta del video originale, stessi tempi)" if idea.get("copy_video")
+                       else "⏱️ Durata: " + str(idea["seconds"]) + " secondi (" + str(2 + len(idea["extra"])) + " scene da 5 s)"),
                       ("✍️ Testo meme VERO (lo scrivo col PC, ffmpeg): «" + idea["meme_text"] + "» in alto"
                        if idea.get("meme_text") and idea.get("meme_position") != "bottom"
                        else "✍️ Testo meme VERO (lo scrivo col PC, ffmpeg): «" + idea["meme_text"] + "» in basso"
@@ -265,8 +266,9 @@ class Worker(threading.Thread):
                 "\n\n🎬 Timeline:\n" + "\n\n".join(
                     f"[{i * 5}-{i * 5 + 5}s] {c}" for i, c in enumerate([idea["clip1"], idea["clip2"]] + idea["extra"])) +
                 "\n\n🛠️ Post-produzione ffmpeg: " +
-                ("tengo l'audio originale del video copiato" if idea.get("copy_audio") else
-                 ("sostituisco l'audio con la canzone vera" if (idea.get("music_track") or idea.get("music_query")) else "audio del modello invariato")) +
+                ("nessuna post-produzione: copia del video con l'audio originale" if idea.get("copy_video") else
+                 ("tengo l'audio originale del video copiato" if idea.get("copy_audio") else
+                  ("sostituisco l'audio con la canzone vera" if (idea.get("music_track") or idea.get("music_query")) else "audio del modello invariato"))) +
                 ("; brucio il testo meme nel video" if idea.get("meme_text") else "") +
                 "; poi lo porto subito in HD 1080p")
         if not cfg["enabled"]:
@@ -609,7 +611,9 @@ class Worker(threading.Thread):
             if not bg or not os.path.exists(bg):
                 raise RuntimeError("sfondo non generato")
             out = os.path.join(CUTS, f"start_{int(time.time())}.png")
-            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, ("none" if self.store.cfg.get("engine", "h3") == "h3" else ",".join(str(c) for c in idea.get("torso", (40, 40, 50)))), ("photo2" if photo and pets else idea.get("mode", "video"))],
+            torso = ("none" if self.store.cfg.get("engine", "h3") == "h3" and not idea.get("copy_video")
+                     else ",".join(str(c) for c in idea.get("torso", (40, 40, 50))))
+            subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, torso, ("photo2" if photo and pets else idea.get("mode", "video"))],
                            check=True, capture_output=True, timeout=120)
             for c, cut_pet in pets:
                 subprocess.run([PY, "-I", COMPOSE, "add", out, cut_pet, out], check=True, capture_output=True, timeout=120)
@@ -623,6 +627,8 @@ class Worker(threading.Thread):
             return face
 
     def render(self, idea, face):
+        if idea.get("copy_video"):
+            return self.render_copy(idea, face)
         cfg = self.store.cfg
         start = self.dog_frame(idea) if idea.get("dog_star") else self.start_frame(idea, face)
         if not start:
@@ -676,6 +682,31 @@ class Worker(threading.Thread):
                 res = self.mux_music(res, idea)
             if idea.get("meme_text"):
                 self.apply_meme_text(res, idea["meme_text"], idea.get("meme_position", "top"))
+        return res
+
+    def render_copy(self, idea, face):
+        """Copia con me: nessun testo, niente canzoni o effetti aggiunti. Se nel video c'e' una persona, LTX
+        ridisegna il video originale (stesso ballo, movimento e inquadratura) col volto dell'utente; altrimenti
+        copia il video identico. L'audio resta quello originale del video copiato."""
+        src = idea["copy_video"]
+        out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
+        if idea.get("copy_source_direct"):
+            shutil.copyfile(src, out)
+            self.store.log("Copia con me: video copiato identico (nessuna persona da sostituire)")
+            return out
+        start = self.start_frame(idea, face)
+        if not start:
+            raise RuntimeError("fotogramma di partenza non composto")
+        if not self.store.cfg["enabled"]:
+            return None
+        self.store.think("render", "Copio il video con te protagonista (stesso ballo, stessa scena)",
+                         f"Video originale: {os.path.basename(src)}\n"
+                         "Ridisegno il video originale seguendo movimento e ballo, senza testo e senza aggiunte.")
+        cmd = [PY, "-I", LONG, "--src-video", src, "--src-audio", "keep", "--prompt", idea["copy_prompt"],
+               "--strength", str(idea.get("copy_strength", 0.87)), "--image", start, "--out", out]
+        res = self.run_long(cmd, out)
+        if res:
+            res = self.use_copy_audio(res, idea)
         return res
 
     def use_copy_audio(self, path, idea):

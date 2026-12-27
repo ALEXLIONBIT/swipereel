@@ -536,27 +536,71 @@ def comment_on_video(store, path, title=""):
     return txt.strip().strip('"«»').strip()[:220]
 
 
-def describe_video(store, path):
-    """Guarda i fotogrammi di un video e racconta in inglese cosa succede, per rifarlo con l'utente protagonista."""
-    imgs = [base64.b64encode(open(f, "rb").read()).decode() for f in nsfw.frames(path, n=5)]
+def describe_video(store, path, copy=False):
+    """Guarda i fotogrammi di un video e racconta in inglese cosa succede, per rifarlo con l'utente protagonista.
+    Con copy=True fa una descrizione dettagliata (persona, scena, vestiti, ballo secondo per secondo) per 'Copia con me'."""
+    imgs = [base64.b64encode(open(f, "rb").read()).decode() for f in nsfw.frames(path, n=10 if copy else 5)]
     cfg = store.cfg
-    ask = ("These are frames from a short video. Describe in English what happens: subject, action, setting, "
+    ask = ("These are frames from a short vertical video. Describe in English what happens: subject, action, setting, "
            "camera framing, on-screen text if readable. 2-4 concrete sentences. Describe the scene so it can be "
            "recreated with a different main character: do NOT describe the person's face or identity, refer to them as 'the person'.")
+    if copy:
+        ask = ("These are frames from a short vertical video that must be COPIED shot-for-shot with a different main character. "
+               "Answer in English in exactly this format, concrete and complete (max 260 words total):\n"
+               "PERSON: yes or no (is there a main person clearly visible?)\n"
+               "SETTING: location, background objects, lighting, camera framing (one line)\n"
+               "OUTFIT: the person's complete outfit and accessories, or none (one line)\n"
+               "ACTION: chronological description of the EXACT dance moves, gestures, poses, facial expression and timing across "
+               "the whole video (e.g. '0-1s: ...; 1-3s: ...; 3-5s: ...')\n"
+               "Do NOT describe the person's face or identity: call them 'the person'. Ignore on-screen text, captions, logos and watermarks.")
     body = {"model": cfg.get("vision_model", "qwen3-vl:30b-a3b"), "stream": False, "think": False, "keep_alive": 0,
             "messages": [{"role": "user", "content": ask, "images": imgs}],
-            "options": {"temperature": 0.4, "num_predict": 260, "num_ctx": 8192,
+            "options": {"temperature": 0.4, "num_predict": 420 if copy else 260, "num_ctx": 8192,
                         "num_gpu": int(cfg.get("vision_gpu_layers", 18))}}
     req = urllib.request.Request(cfg["ollama_url"] + "/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=1200) as resp:
-                return json.loads(resp.read())["message"]["content"].strip()[:900]
+                return json.loads(resp.read())["message"]["content"].strip()[:1200 if copy else 900]
         except Exception:
             if attempt == 2:
                 raise
             time.sleep(8)
+
+
+def make_copy_idea(ref_desc, face_desc, face_path, dur, src):
+    """Idea per 'Copia con me': nessuna invenzione ne' post-produzione, solo la copia del video col volto dell'utente."""
+    def field(name):
+        m = re.search(rf"^{name}:\s*(.+?)(?=^\s*(?:PERSON|SETTING|OUTFIT|ACTION):|\Z)", ref_desc or "", re.M | re.S | re.I)
+        return " ".join(m.group(1).split()) if m else ""
+    person, setting, outfit, action = field("PERSON"), field("SETTING"), field("OUTFIT"), field("ACTION")
+    has_person = bool(person) and not person.strip().lower().startswith("no")
+    no_outfit = outfit.lower().strip(" .") in ("", "none", "n/a", "no")
+    face = (face_desc or "a young man with short dark hair").strip().rstrip(".")
+    prompt = (
+        "Shot-for-shot recreation of the source video. Keep EXACTLY the same setting ("
+        + (setting or "as in the source video") + "), the same camera framing and movement, the same lighting and colors, "
+        "the same choreography, dance moves, gestures, body poses and timing as the source video. "
+        "The only change: the main person is now the same young man as in the start image (" + face + "); ignore his clothes in the start image. "
+        + ("" if no_outfit else "He wears the exact same outfit as the original person in the source video: " + outfit + ". ")
+        + "He performs the exact same dance and actions in the same order and at the same rhythm, full body visible. "
+          "Same background, same objects. No text, no captions, no subtitles, no watermark, no logo, no special effects, "
+          "no added objects, no new scenes.")
+    desc_it = ("Copia esatta del video: stessa scena, stesso ballo, stessi tempi, con te al posto della persona originale."
+               if has_person else "Copia esatta del video originale.")
+    return {
+        "title": "Copia con me", "description": desc_it, "why": "", "scene": setting[:300],
+        "characters": [], "tags": ["copia"], "meme_text": "", "meme_position": "top",
+        "music_track": "", "music_query": "", "music_start": 0,
+        "sfx_track": "", "sfx_query": "", "sfx_at": 0, "sfx_volume": 0,
+        "clip1": "Exact copy of the source video: same scene, same dance, same timing with the user as protagonist.",
+        "clip2": "Same choreography and actions as the source video, nothing added.",
+        "extra": [], "seconds": round(float(dur), 1),
+        "copy_video": src, "copy_prompt": prompt, "copy_face": face_path, "copy_strength": 0.87,
+        "copy_source_direct": not has_person, "copy_action": action,
+        "torso": [60, 60, 70],
+    }
 
 
 def learn_from_video(store, desc, heard=""):
