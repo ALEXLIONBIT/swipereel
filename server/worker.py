@@ -661,8 +661,8 @@ class Worker(threading.Thread):
                      for a in ("--part", "Continue seamlessly from the previous shot. " + c + closing(idea) + ID_LOCK + idea.get("pet_lock", ""))], "--out", out]
         res = self.run_long(cmd, out)
         if res and start != face:
-            # H3 parte dal collage con la faccia ritagliata (piatta) e la trasforma in volto generato solo dopo ~0.8-1 s
-            self.trim_intro(res, 1.0 if cfg.get("engine", "h3") == "h3" else 0.25)
+            # H3 parte dal collage con la faccia ritagliata (piatta) e la trasforma in volto generato dopo ~1-1.5 s
+            self.trim_intro(res, 1.5 if cfg.get("engine", "h3") == "h3" else 0.25)
         if res:
             res = self.mux_music(res, idea)
             if idea.get("meme_text"):
@@ -697,9 +697,14 @@ class Worker(threading.Thread):
         fades = f"afade=t=in:st=0:d=0.2,afade=t=out:st={fade:.2f}:d=0.7"
         has_audio = bool(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
                                          "-of", "csv=p=0", path], capture_output=True, text=True).stdout.strip())
-        graph = (f"[0:a]aresample=48000,asplit=2[voce][chiave];[1:a]aresample=48000,volume=0.3,{fades}[m];"
-                 "[m][chiave]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[sotto];"
-                 "[voce][sotto]amix=inputs=2:duration=first:normalize=0[a]") if has_audio else f"[1:a]{fades}[a]"
+        vol = self._music_volume(src, start, dur)
+        if has_audio:
+            graph = (f"[0:a]aresample=48000,asplit=2[voce][chiave];"
+                     f"[1:a]aresample=48000,volume={vol:.1f}dB,{fades}[m];"
+                     "[m][chiave]sidechaincompress=threshold=0.06:ratio=4:attack=25:release=450[sotto];"
+                     "[voce][sotto]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.97[a]")
+        else:
+            graph = f"[1:a]aresample=48000,volume={vol:.1f}dB,{fades},alimiter=limit=0.97[a]"
         cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-stream_loop", "-1", "-ss", f"{start:.2f}", "-i", src,
                "-filter_complex", graph, "-map", "0:v:0", "-map", "[a]", "-t", f"{dur:.2f}", "-c:v", "copy",
                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp]
@@ -712,6 +717,14 @@ class Worker(threading.Thread):
             with contextlib.suppress(FileNotFoundError):
                 os.remove(tmp)
         return path
+
+    @staticmethod
+    def _music_volume(src, start, dur, target=-15.0):
+        """Guadagno in dB per portare la canzone a un livello confrontabile con la voce generata."""
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src,
+                            "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True, timeout=60)
+        m = re.search(r"mean_volume:\s*(-?\d+(?:\.\d+)?) dB", r.stderr)
+        return max(-10.0, min(24.0, target - float(m.group(1)))) if m else 0.0
 
     def _probe_size(self, path):
         r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
