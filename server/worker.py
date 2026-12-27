@@ -611,7 +611,7 @@ class Worker(threading.Thread):
             if not bg or not os.path.exists(bg):
                 raise RuntimeError("sfondo non generato")
             out = os.path.join(CUTS, f"start_{int(time.time())}.png")
-            torso = ("none" if self.store.cfg.get("engine", "h3") == "h3" and not idea.get("copy_video")
+            torso = ("none" if self.store.cfg.get("engine", "h3") == "h3"
                      else ",".join(str(c) for c in idea.get("torso", (40, 40, 50))))
             subprocess.run([PY, "-I", COMPOSE, "paste", cut, bg, out, torso, ("photo2" if photo and pets else idea.get("mode", "video"))],
                            check=True, capture_output=True, timeout=120)
@@ -685,32 +685,51 @@ class Worker(threading.Thread):
         return res
 
     def render_copy(self, idea, face):
-        """Copia con me: nessun testo, niente canzoni o effetti aggiunti. Se nel video c'e' una persona, LTX
-        ridisegna il video originale (stesso ballo, movimento e inquadratura) col volto dell'utente; altrimenti
-        copia il video identico. L'audio resta quello originale del video copiato."""
+        """Copia con me: nessun testo, niente canzoni o effetti aggiunti. Se nel video c'e' una persona, H3/LTX
+        rigenera il video originale (stesso ballo, movimento, inquadratura, vestiti) col volto dell'utente;
+        altrimenti copia il video identico. L'audio resta quello originale del video copiato."""
         src = idea["copy_video"]
         out = os.path.join(VIDEOS, f"v_{int(time.time())}.mp4")
         if idea.get("copy_source_direct"):
             shutil.copyfile(src, out)
             self.store.log("Copia con me: video copiato identico (nessuna persona da sostituire)")
             return out
+        cfg = self.store.cfg
         start = self.start_frame(idea, face)
         if not start:
             raise RuntimeError("fotogramma di partenza non composto")
-        if not self.store.cfg["enabled"]:
+        if not cfg["enabled"]:
             return None
         self.store.think("render", "Copio il video con te protagonista (stesso ballo, stessa scena)",
                          f"Video originale: {os.path.basename(src)}\n"
-                         "Ridisegno il video originale seguendo movimento e ballo, senza testo e senza aggiunte.")
-        cmd = [PY, "-I", LONG, "--src-video", src, "--src-audio", "keep", "--prompt", idea["copy_prompt"],
-               "--strength", str(idea.get("copy_strength", 0.87)), "--image", start, "--out", out]
+                         "Rigenero il video seguendo lo stesso ballo e la stessa scena, senza testo e senza aggiunte.")
+        h3 = cfg.get("engine", "h3") == "h3"
+        prompt = ("Use the provided start image as the first frame. " + idea["copy_prompt"] +
+                  " IDENTITY LOCK: the person keeps EXACTLY the same face, skin tone, eyes, nose and curly dark brown hair "
+                  "as in the start image, in every moment; the face never changes or becomes someone else.")
+        part = "Continue seamlessly from the previous shot. " + prompt
+        if h3 and idea["seconds"] > 15.0:
+            entries = re.findall(r"At ([0-9.]+)s:\s*([^;]+)", idea.get("copy_action") or "")
+            tail = [f"At {t}s: {txt.strip()}" for t, txt in entries if float(t) >= idea["seconds"] / 2 - 0.5]
+            if tail:
+                head = prompt.split(" Follow this exact")[0]
+                part = ("Continue seamlessly from the previous shot. " + head +
+                        " Keep the same person, outfit, setting, camera and rhythm; keep dancing from the pose at the start of "
+                        "this clip. Later in the video: " + "; ".join(tail) + ".")
+        cmd = [PY, "-I", LONG, *(["--engine", "h3"] if h3 else []), "--image", start, "--seconds", str(idea["seconds"]),
+               "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
+               "--prompt", prompt, "--part", part, "--out", out]
         res = self.run_long(cmd, out)
+        trim = 2.2 if h3 and start != face else (0.25 if start != face else 0.0)   # 2.2s: H3 finisce di assestare il volto vero dopo il collage
+        if res and trim:
+            self.trim_intro(res, trim)
         if res:
-            res = self.use_copy_audio(res, idea)
+            res = self.use_copy_audio(res, idea, offset=trim)
         return res
 
-    def use_copy_audio(self, path, idea):
-        """Copia con me: tiene l'AUDIO ORIGINALE del video copiato (stessa canzone/voce), tagliato alla durata del video."""
+    def use_copy_audio(self, path, idea, offset=0.0):
+        """Copia con me: tiene l'AUDIO ORIGINALE del video copiato (stessa canzone/voce), tagliato alla durata del video.
+        offset = secondi iniziali tolti al video (intro col fotogramma finto), così audio e ballo restano sincronizzati."""
         src = idea.get("copy_audio") or ""
         if not src or not os.path.exists(src):
             return path
@@ -724,7 +743,8 @@ class Worker(threading.Thread):
             return path
         tmp = path + ".copyaudio.mp4"
         fade = max(0.2, dur - 0.4)
-        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path, "-stream_loop", "-1", "-i", src,
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path, "-ss", f"{max(0.0, offset):.3f}",
+                            "-stream_loop", "-1", "-i", src,
                             "-filter_complex", f"[1:a]aresample=48000,afade=t=out:st={fade:.2f}:d=0.4[a]",
                             "-map", "0:v:0", "-map", "[a]", "-t", f"{dur:.2f}", "-c:v", "copy",
                             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp],
