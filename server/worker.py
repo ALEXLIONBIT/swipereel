@@ -172,8 +172,10 @@ class Worker(threading.Thread):
                 s.log(f"Elenco trend fallito: {e}")
             self.set("idea", "L'agente sta inventando una gag...")
         prop = s.next_proposal()        # le proposte dell'utente passano davanti a tutto
+        copy_audio = ""
         if prop and prop.get("source") and prop.get("type") == "copia":
             # "Copia con me": guardo e ascolto il video allegato e lo rifaccio con te protagonista
+            copy_audio = prop["source"]                 # il video finale terra' l'audio originale del video copiato
             if not os.path.exists(prop["source"]):
                 s.finish_proposal(prop["id"], status="failed")
                 raise RuntimeError("Il video da copiare non esiste piu'")
@@ -237,6 +239,8 @@ class Worker(threading.Thread):
             if prop:
                 s.finish_proposal(prop["id"], status="failed")
             raise
+        if copy_audio:
+            idea["copy_audio"] = copy_audio
         s.log(f"Idea{' (tua proposta)' if prop else ''}: {idea['title']}")
         tags = lambda: " #".join(idea["tags"])
         plan_lines = ["⏱️ Durata: " + str(idea["seconds"]) + " secondi (" + str(2 + len(idea["extra"])) + " scene da 5 s)",
@@ -244,9 +248,10 @@ class Worker(threading.Thread):
                        if idea.get("meme_text") and idea.get("meme_position") != "bottom"
                        else "✍️ Testo meme VERO (lo scrivo col PC, ffmpeg): «" + idea["meme_text"] + "» in basso"
                        if idea.get("meme_text") else "✍️ Testo a schermo: nessuno"),
-                      ("🎵 Canzone VERA: " + (idea.get("music_track") or idea.get("music_query")) +
-                       (" (dalla libreria)" if idea.get("music_track") else " (la scarico dalla ricerca)")
-                       if (idea.get("music_track") or idea.get("music_query")) else "🎵 Musica: audio generato dal modello"),
+                      ("🎵 Audio: l'audio ORIGINALE del video copiato" if idea.get("copy_audio") else
+                       ("🎵 Canzone VERA: " + (idea.get("music_track") or idea.get("music_query")) +
+                        (" (dalla libreria)" if idea.get("music_track") else " (la scarico dalla ricerca)")
+                        if (idea.get("music_track") or idea.get("music_query")) else "🎵 Musica: audio generato dal modello")),
                       "👥 Persone secondarie: " + (", ".join(
                           (s.get_character(c) or {}).get("name", str(c)) for c in idea.get("characters", [])) or "nessuna")]
         s.think("idea", ("Ho letto la tua proposta e ne ho fatto: " if prop else "Nuova idea: ") + idea["title"],
@@ -260,7 +265,8 @@ class Worker(threading.Thread):
                 "\n\n🎬 Timeline:\n" + "\n\n".join(
                     f"[{i * 5}-{i * 5 + 5}s] {c}" for i, c in enumerate([idea["clip1"], idea["clip2"]] + idea["extra"])) +
                 "\n\n🛠️ Post-produzione ffmpeg: " +
-                ("sostituisco l'audio con la canzone vera" if (idea.get("music_track") or idea.get("music_query")) else "audio del modello invariato") +
+                ("tengo l'audio originale del video copiato" if idea.get("copy_audio") else
+                 ("sostituisco l'audio con la canzone vera" if (idea.get("music_track") or idea.get("music_query")) else "audio del modello invariato")) +
                 ("; brucio il testo meme nel video" if idea.get("meme_text") else "") +
                 "; poi lo porto subito in HD 1080p")
         if not cfg["enabled"]:
@@ -664,10 +670,42 @@ class Worker(threading.Thread):
             # H3 parte dal collage con la faccia ritagliata (piatta) e la trasforma in volto generato dopo ~1-1.5 s
             self.trim_intro(res, 1.5 if cfg.get("engine", "h3") == "h3" else 0.25)
         if res:
-            res = self.mux_music(res, idea)
+            if idea.get("copy_audio"):
+                self.use_copy_audio(res, idea)
+            else:
+                res = self.mux_music(res, idea)
             if idea.get("meme_text"):
                 self.apply_meme_text(res, idea["meme_text"], idea.get("meme_position", "top"))
         return res
+
+    def use_copy_audio(self, path, idea):
+        """Copia con me: tiene l'AUDIO ORIGINALE del video copiato (stessa canzone/voce), tagliato alla durata del video."""
+        src = idea.get("copy_audio") or ""
+        if not src or not os.path.exists(src):
+            return path
+        try:
+            dur = self.probe(path)[0]
+        except Exception:
+            dur = 10.0
+        has_audio = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                                    "-of", "csv=p=0", src], capture_output=True, text=True).stdout.strip()
+        if not has_audio:
+            return path
+        tmp = path + ".copyaudio.mp4"
+        fade = max(0.2, dur - 0.4)
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path, "-stream_loop", "-1", "-i", src,
+                            "-filter_complex", f"[1:a]aresample=48000,afade=t=out:st={fade:.2f}:d=0.4[a]",
+                            "-map", "0:v:0", "-map", "[a]", "-t", f"{dur:.2f}", "-c:v", "copy",
+                            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 10000:
+            os.replace(tmp, path)
+            self.store.log(f"Audio originale del video copiato riusato ({os.path.basename(src)})")
+        else:
+            self.store.log("Audio originale non riusato: " + (r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "ffmpeg"))
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(tmp)
+        return path
 
     def mux_music(self, path, idea):
         """Aggiunge la canzone VERA sotto l'audio generato, abbassandola quando nel video si sente qualcosa."""
