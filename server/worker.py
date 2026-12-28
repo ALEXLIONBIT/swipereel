@@ -345,16 +345,14 @@ class Worker(threading.Thread):
         return bool(re.search(r"\b(immagin\w*|foto\w*|photo\w*|image\w*|picture\w*)\b", t)) and not re.search(r"\bvideo\b", t)
 
     def make_photo(self, prop=None):
-        """Foto assurda (mucche in ufficio, rinoceronti volanti, te sulla luna...): Z-Image Turbo, ~15 s.
-        Con 'with_me' la TUA testa viene incollata sopra lo sfondo assurdo, come nel fotogramma di partenza dei video.
-        Bozza ora, HD subito dopo."""
+        """Foto assurda (mucche in ufficio, rinoceronti volanti...): Z-Image Turbo, solo AI, ~15 s.
+        Nessun ritaglio/incollo della faccia dell'utente. Bozza ora, HD subito dopo."""
         s = self.store
         dog, mode = self.dog_mode(prop)
         if mode == "star":
             return self.make_dog_photo(dog, prop)
-        faces = self.faces()
         try:
-            idea = agent.make_photo_idea(s, prop, can_use_face=bool(faces))
+            idea = agent.make_photo_idea(s, prop)
         except Exception:
             if prop:
                 s.finish_proposal(prop["id"], status="failed")
@@ -365,22 +363,12 @@ class Worker(threading.Thread):
         if not s.cfg["enabled"]:
             return
         self.set("video", "Genero la foto...", 30)
-        src = None
-        if idea["with_me"]:
-            face = random.choice(faces)
-            comp = self.start_frame({"scene": idea["scene"], "torso": idea["torso"], "mode": "photo",
-                                     "characters": idea.get("characters", [])}, face)
-            if comp != face:
-                src = comp
-            else:
-                s.log("Foto con te: composizione non riuscita, la faccio senza di te")
-        if not src:
-            prefix = f"images/swipereel_p{int(time.time())}"
-            r = subprocess.run([MAKE_IMAGE, "--prompt", idea["prompt"], "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
-                               capture_output=True, text=True, timeout=1500)
-            src = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
-            if not src or not os.path.exists(src):
-                raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
+        prefix = f"images/swipereel_p{int(time.time())}"
+        r = subprocess.run([MAKE_IMAGE, "--prompt", idea["prompt"], "--ratio", "9:16", "--no-upscale", "--prefix", prefix],
+                           capture_output=True, text=True, timeout=1500)
+        src = next((l.split("OUTPUT", 1)[1].strip() for l in r.stdout.splitlines() if l.startswith("OUTPUT")), "")
+        if not src or not os.path.exists(src):
+            raise RuntimeError("foto non generata: " + " | ".join(r.stdout.strip().splitlines()[-3:]))
         out = os.path.join(VIDEOS, f"p_{int(time.time())}.png")
         shutil.copy(src, out)
         if idea.get("meme_text"):
@@ -617,8 +605,10 @@ class Worker(threading.Thread):
                            check=True, capture_output=True, timeout=120)
             for c, cut_pet in pets:
                 subprocess.run([PY, "-I", COMPOSE, "add", out, cut_pet, out], check=True, capture_output=True, timeout=120)
-                idea["pet_lock"] = (" The dog in the first frame stays EXACTLY the same dog in every moment (" +
-                                    (c.get("description") or "same coat, markings and harness") + "); never a different dog, never two dogs.")
+                idea["pet_lock"] = (" There is ONLY ONE dog in the whole video: the dog already in the bottom right corner of the first frame ("
+                                    + (c.get("description") or "same coat, markings and harness") +
+                                    "). It stays in that bottom right corner the whole time, same dog, only small reactions in place; "
+                                    "it never jumps, walks or moves around; never a different dog, never a second dog.")
             s.think("scena", "Preparo il fotogramma di partenza", f"Ambiente: {scene}\nLa tua testa è ritagliata dal muro della foto "
                     "e messa sopra l'ambiente, con un busto sagomato del colore del vestito scelto: così il video parte con un corpo vero.")
             return out
@@ -657,18 +647,20 @@ class Worker(threading.Thread):
         if cfg.get("engine", "h3") == "h3":
             # MiniMax H3 fa fino a 15 s in un colpo solo: raggruppo le scene da 5 s a blocchi di 3 in un unico copione a tempi
             blocks = []
+            pet = idea.get("pet_lock", "").strip()
             for i in range(0, len(clips), 3):
                 grp = clips[i:i + 3]
-                blocks.append("Timeline (the same person from the start image throughout, consistent face and hair):\n" + "\n".join(
+                blocks.append("Single continuous handheld shot, no cuts, no sudden close-ups; only the one person from the start image, "
+                              "never a second person or clone.\nTimeline (the same person from the start image throughout, consistent face and hair):\n" + "\n".join(
                     f"[{5 * k}s-{5 * (k + 1)}s] {c}" for k, c in enumerate(grp)) + closing(idea) + ID_LOCK + idea.get("pet_lock", ""))
             cmd = [PY, "-I", LONG, "--engine", "h3", "--image", start, "--seconds", str(idea["seconds"]),
                    "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
-                   "--prompt", "Use the provided start image as the first frame. " + blocks[0],
+                   "--prompt", "Use the provided start image as the first frame. " + (pet + " " if pet else "") + blocks[0],
                    *[a for b in blocks[1:] for a in ("--part", "Continue seamlessly from the previous shot. " + b)], "--out", out]
         else:
             cmd = [PY, "-I", LONG, "--image", start, "--seconds", str(idea["seconds"]),
                    "--width", str(cfg["width"]), "--height", str(cfg["height"]), "--audio", "keep",
-                   "--prompt", "Use the provided start image as the first frame. " + idea["clip1"] + closing(idea) + ID_LOCK + idea.get("pet_lock", ""),
+                   "--prompt", "Use the provided start image as the first frame. " + (idea.get("pet_lock", "").strip() + " " if idea.get("pet_lock") else "") + idea["clip1"] + closing(idea) + ID_LOCK + idea.get("pet_lock", ""),
                    *[a for c in clips[1:]
                      for a in ("--part", "Continue seamlessly from the previous shot. " + c + closing(idea) + ID_LOCK + idea.get("pet_lock", ""))], "--out", out]
         res = self.run_long(cmd, out)

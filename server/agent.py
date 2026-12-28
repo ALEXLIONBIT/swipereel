@@ -43,7 +43,7 @@ Rules:
 - SOUND EFFECTS / MEME SOUNDS (optional but powerful): you may choose ONE short meme sound effect to layer on top of the music/audio at a specific moment. Set "sfx_track" = an EXACT filename from the SFX LIBRARY list in the user message, OR "sfx_query" = a search phrase for a famous meme sound (e.g. "bruh sound effect", "vine boom", "patrick star coniglio", "roblox oof", "mario coin", "spongebob dolphin", "skull trumpet", "gta wasted", "sad trombone", "record scratch", "anime wow", "windows error", "discord notification"). "sfx_at" = second (0-9) where the sound plays (default 0 = start of clip 1). "sfx_volume" = 0.0-1.0 (default 0.7). Use sound effects when they amplify the joke (a "bruh" at a fail, "vine boom" at a reveal, "patrick" for absurdity, "coin" for getting something). NEVER invent sound names: use only the SFX LIBRARY or the FAMOUS MEME SOUNDS list below. If no sound effect fits, leave both empty.
 - FAMOUS MEME SOUNDS (recognizable, viral, safe to search): "bruh sound effect", "vine boom sound effect", "patrick star sound effect coniglio patrick", "spongebob dolphin noise", "roblox oof sound effect", "mario coin sound effect", "mario jump sound effect", "zelda secret sound effect", "windows xp error sound", "discord notification sound", "iphone notification sound", "skull trumpet sound effect meme", "thomas the train sound effect", "gta wasted sound effect", "anime wow sound effect", "record scratch sound effect", "sad trombone sound effect", "rimshot drum sound effect".
 - REAL SONG (music): you may choose ONE real song as the video's soundtrack; post-production replaces the generated audio with it. Prefer a song when the video is a dance/music trend, when the user names a song or a genre, or when a song clearly fits the gag. Set "music_track" = an EXACT filename from the MUSIC LIBRARY list in the user message, OR "music_query" = the exact song search phrase "Artist - Title (version)" to download the real track (e.g. "CASAP - LUNATIC - Slowed", "Bobby Helms - Jingle Bell Rock", "Ariis - GOZALO Slowed"). Never invent songs: use only the user's request, the MUSIC LIBRARY or the REAL SONGS TRENDING NOW list. "music_start" = seconds into the song where the video starts (default 0). If no real song is needed leave both empty (the video keeps its own generated audio). When a real song is chosen, keep the clip "Sound:" describing the same genre and tempo.
-- SECONDARY CHARACTERS (optional cast): the user may define extra characters (the dog, friends, other people...). They are OPTIONAL: include one or more ONLY when it clearly improves the gag or the user's request names them; most videos use none. THE STAR is always the protagonist and must appear. Return "characters": list of the ids you use (0-3, often []). When you use a character, describe them by name and appearance in "scene" (so they are already in the backdrop) and in every clip where they act, keeping a consistent look; never let them replace the star.
+- SECONDARY CHARACTERS (optional cast): the user may define extra characters (the dog, friends, other people...). They are OPTIONAL: include one or more ONLY when it clearly improves the gag or the user's request names them; most videos use none. THE STAR is always the protagonist and must appear. Return "characters": list of the ids you use (0-3, often []). Characters are pasted from their REAL photo in the bottom-right corner of the start frame: NEVER describe them in "scene", and in every clip call them "the dog from the start image" (or the character type), already sitting in that bottom-right corner and staying THERE the whole time with only small reactions in place (watching, ears perked, barking, wagging). NEVER make them jump, walk, run, climb, enter, leave or move to another part of the scene: a moving pet makes the video model create a SECOND copy of it. Never invent their breed or colours; never let them replace the star.
 - SONG OR GENRE REQUESTS (IMPORTANT): if the user's request OR the extra instructions from the user mention a specific song, say "canzone"/"canzoni"/"musica"/"song", or name a genre/style (phonk, funk, Brazilian funk, slowed, sped up, trap, drill, house, techno, edm, pop, rap, hip hop, reggaeton, afrobeat, amapiano, lofi, Christmas/natale...), you MUST attach a REAL song of EXACTLY that song or genre: choose a matching track from MUSIC LIBRARY if one fits, otherwise set music_query to a real matching title from REAL SONGS TRENDING NOW, or a famous real song of that genre (e.g. "Kordhell - Murder In My Mind" for phonk, "MC Fioti - Bum Bum Tam Tam" for funk, "Bobby Helms - Jingle Bell Rock" for Christmas, "Sabrina Carpenter - Espresso" for pop). NEVER use descriptive phrases like "phonk viral heavy bass" or "viral song" as music_query: it must be a REAL "Artist - Title" song. NEVER leave music_track and music_query both empty when a song or a genre was asked, and NEVER choose a song of a different genre. For a titled song use the exact title and version (add the artist if you know it). The clip "Sound:" must match that genre and tempo.
 - MEME TEXT (REAL text burned in by ffmpeg in post-production, NOT written by the video model): "meme_text" = ONE short Italian caption in TikTok meme style that matches the gag and makes it funnier (e.g. "POV: il tuo coach è un T-Rex", "Io quando l'ascensore è pieno"; max 45 characters, no emoji, no hashtags). It is drawn on screen in big white letters with a black outline. Use it in most videos; leave it empty only when a caption truly adds nothing. "meme_position" = "top" or "bottom". Never ask the video model for on-screen text/captions in the clip prompts.
 - The whole JSON IS the complete video plan: title, description, why, tags, seconds, clip timeline, meme_text, music. Keep it consistent: title, clip action and meme text must all describe the SAME video.
@@ -248,7 +248,7 @@ def _fresh(votes):
     return [v for v in votes if not BANNED.search(f"{v.get('title')} {v.get('description')}")]
 
 
-def _characters_context(store):
+def _characters_context(store, for_video=True):
     lines = []
     for c in store.characters():
         desc = (c.get("description") or "").strip()
@@ -263,8 +263,13 @@ def _characters_context(store):
                     desc = (desc + ". " if desc else "") + look
         lines.append(f"- id={c['id']}: {c['name']} — {desc[:300] or '(no description)'}")
     if lines:
-        lines.append("Characters are pasted from their REAL photo: never describe them in \"scene\"; in clips call the dog "
-                     "\"the dog from the start image\" and never invent its breed or colours.")
+        if for_video:
+            lines.append("Characters are pasted from their REAL photo in the bottom-right corner of the start frame: never describe "
+                         "them in \"scene\"; in clips call the dog \"the dog from the start image\", keep it sitting in that bottom-right "
+                         "corner doing only small reactions in place, NEVER moving, jumping or walking around (it would create a second dog), "
+                         "and never invent its breed or colours.")
+        else:
+            lines.append("In photos these characters are generated purely by AI inside the image: describe them concretely in \"prompt\"; never paste their photo.")
     return "\n".join(lines)
 
 
@@ -443,13 +448,13 @@ Rules:
 - No text or captions inside the image, no real celebrities or politicians, no nudity, no gore.
 - MEME TEXT (real text added later with ffmpeg, NOT by the image model): "meme_text" = ONE short Italian caption in TikTok meme style that matches the photo and makes it funnier (max 45 characters, no emoji, no hashtags), e.g. "POV: il colloquio è andato bene". It is drawn in big white letters with a black outline; "meme_position" = "top" or "bottom". Leave "meme_text" empty only if no caption helps. Never put words inside the "prompt".
 - Every photo must be completely different in subject and setting from the recent ones.
-- Title, description, prompt, scene and meme_text must describe the same single premise. Everything the title promises must be visible in the picture. One simple cause and effect, no unrelated extra events.
-- WITH THE VIEWER IN IT: if the viewer's request says "con me"/"io" (or you decide so), set "with_me": true. Then the viewer's own head is pasted into the foreground (centre of the frame, head and shoulders, big) on top of a BACKDROP image that you describe in "scene": the absurd place and objects only (e.g. a huge rocket standing on the moon, craters, Earth in the sky), with NOBODY in it and an open uncluttered centre of the frame. The viewer is a young MAN; clothes are ALWAYS covering and playful (e.g. a white astronaut suit); pick the colour of the clothes in "torso" as [r,g,b]. For "with_me": false use "prompt" as usual and leave "scene" empty.
-- SECONDARY CHARACTERS (optional): the user may define extra characters (the dog, friends, other people...). They are OPTIONAL: include one only when it makes the photo funnier or the request names them; most photos use none. If used, put their ids in "characters" and describe them concretely in "prompt" (and in "scene" when with_me is true), leaving the viewer as the protagonist. If with_me is false and a secondary character is used, "prompt" describes the whole photo including that character.
-Reply with ONLY a JSON object: {"title": "short catchy title in Italian", "description": "one Italian sentence: what the photo shows (masculine forms if it shows the viewer)", "why": "1-2 sentences IN ITALIAN, first person: why you think this will make them laugh", "tags": ["3 short english tags"], "meme_text": "short Italian meme caption or empty string", "meme_position": "top", "with_me": false, "characters": [], "scene": "(only if with_me) English backdrop description, 15-40 words, no people except selected secondary characters", "torso": [255, 255, 255], "prompt": "English image-generation prompt, 40-80 words: subject, action, setting, camera, light, 'photorealistic vertical photo' (when with_me, a short description of the backdrop)"}"""
+- Title, description, prompt and meme_text must describe the same single premise. Everything the title promises must be visible in the picture. One simple cause and effect, no unrelated extra events.
+- PURE AI PHOTOS ONLY: generate the whole picture from scratch with the AI image model. NEVER copy, crop, cut out or paste the viewer's real face or head (or any real person's face) into the photo. Do not make photos that require the viewer's real face; invent an absurd original image instead. If the viewer's request says "con me"/"io", make an AI-generated fictional young man with curly dark brown hair and light skin as part of the fully AI-generated scene (never his copied face).
+- SECONDARY CHARACTERS (optional): the user may define extra characters (the dog, friends, other people...). They are OPTIONAL: include one only when it makes the photo funnier or the request names them; most photos use none. If used, put their ids in "characters" and describe the whole photo including them concretely in "prompt" (all AI-generated, never pasted).
+Reply with ONLY a JSON object: {"title": "short catchy title in Italian", "description": "one Italian sentence: what the photo shows", "why": "1-2 sentences IN ITALIAN, first person: why you think this will make them laugh", "tags": ["3 short english tags"], "meme_text": "short Italian meme caption or empty string", "meme_position": "top", "characters": [], "prompt": "English image-generation prompt, 40-80 words: subject, action, setting, camera, light, 'photorealistic vertical photo', describing the whole picture"}"""
 
 
-def make_photo_idea(store, proposal=None, can_use_face=True, with_chars=True):
+def make_photo_idea(store, proposal=None, with_chars=True):
     import trends
     cfg = store.cfg
     parts = []
@@ -469,11 +474,7 @@ def make_photo_idea(store, proposal=None, can_use_face=True, with_chars=True):
     tr = trends.current(store)
     if tr:
         parts.append("Currently viral on TikTok (base the joke on one of these when it fits a still photo):\n" + tr[:1100])
-    if can_use_face:
-        parts.append("The viewer wants to be IN EVERY PHOTO: set with_me to true and fill scene.")
-    if not can_use_face:
-        parts.append("The viewer's face is NOT available: set with_me to false.")
-    chars_txt = _characters_context(store) if with_chars else ""
+    chars_txt = _characters_context(store, for_video=False) if with_chars else ""
     if not with_chars:
         parts.append("There is NO dog in this photo.")
     if chars_txt:
@@ -488,19 +489,9 @@ def make_photo_idea(store, proposal=None, can_use_face=True, with_chars=True):
             prompt = str(d["prompt"]).strip()
             if len(prompt) < 30:
                 raise ValueError("prompt troppo corto")
-            with_me = can_use_face
-            if with_me and len(str(d.get("scene") or "")) < 15:
-                d["scene"] = prompt
-            if not proposal and _ < 2 and BANNED.search(f"{d.get('title')} {d.get('description')} {d.get('scene')} {prompt}"):
+            if not proposal and _ < 2 and BANNED.search(f"{d.get('title')} {d.get('description')} {prompt}"):
                 raise ValueError("tema vietato")
-            try:
-                torso = tuple(max(0, min(255, int(c))) for c in d["torso"])[:3]
-                if len(torso) != 3:
-                    raise ValueError
-            except Exception:
-                torso = random.choice(list(OUTFIT_RGB.values()))
-            return {"with_me": with_me, "scene": str(d.get("scene") or "")[:300], "torso": torso,
-                    "characters": _pick_characters(store, d),
+            return {"characters": _pick_characters(store, d),
                     "title": str(d.get("title") or "Foto assurda")[:80], "description": str(d.get("description") or "")[:300],
                     "why": str(d.get("why") or "")[:500], "tags": [str(x)[:30] for x in (d.get("tags") or [])][:5],
                     "meme_text": _meme_text(d.get("meme_text")), "meme_position": _meme_pos(d.get("meme_position")),
