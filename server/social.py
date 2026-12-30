@@ -58,6 +58,7 @@ class Jobs:
         self.db.execute("""CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, updated REAL,
             vid INTEGER, platform TEXT, title TEXT, text TEXT, hd INTEGER, kids INTEGER, state TEXT, detail TEXT, url TEXT)""")
         self.db.execute("CREATE TABLE IF NOT EXISTS logins(platform TEXT PRIMARY KEY, ok INTEGER, checked REAL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY, v TEXT)")
         # riavvio a metà: potrebbe essere già uscito, quindi non si riprova da soli
         self.db.execute("UPDATE jobs SET state='error', detail=? WHERE state IN('uploading','help')",
                         ("Interrotto a metà: controlla sul profilo se è uscito prima di riprovare.",))
@@ -85,6 +86,17 @@ class Jobs:
     def set_login(self, platform, ok):
         self.db.execute("INSERT INTO logins VALUES(?,?,?) ON CONFLICT(platform) DO UPDATE SET ok=excluded.ok, checked=excluded.checked",
                         (platform, int(ok), time.time()))
+        self.db.commit()
+
+    def prefs(self):
+        """Impostazioni del tasto Condividi, uguali per telefono e web."""
+        p = {"targets": [], "hd": True, "kids": False}
+        p.update({r["k"]: json.loads(r["v"]) for r in self.db.execute("SELECT * FROM prefs")})
+        return p
+
+    def set_prefs(self, p):
+        for k, v in p.items():
+            self.db.execute("INSERT INTO prefs VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
         self.db.commit()
 
     def logins(self):
@@ -302,9 +314,9 @@ async def press(page, selectors, what, timeout=20):
     await b.click()
 
 
-async def attach(page, path, timeout=45):
+async def attach(page, path, timeout=45, where="input[type=file]"):
     """Sceglie il file come farebbe la finestra «Apri»."""
-    inp = page.locator("input[type=file]").first
+    inp = page.locator(where).first
     try:
         await inp.wait_for(state="attached", timeout=timeout * 1000)
     except PlaywrightError:
@@ -381,12 +393,70 @@ class YouTube:
         return ["#done-button"]
 
     @staticmethod
-    async def done(page):
+    async def done(page, job):
         boxes = ("ytcp-video-share-dialog", "ytcp-uploads-still-processing-dialog")
         if not await first(page, boxes, 0):
             return None
         link = await first(page, [f"{b} a[href*='youtu']" for b in boxes], 2)
         return await link.get_attribute("href") if link else "ok"
+
+
+class YouTubePost:
+    """Le foto su YouTube: un Post del canale (non un video)."""
+    upload = "https://studio.youtube.com/"
+    as_video = False
+    dialog = "ytd-backstage-post-dialog-renderer"
+    submit = [f"{dialog} #submit-button button", "#submit-button button"]
+
+    @staticmethod
+    async def compose(page):
+        """Studio rimanda alla pagina del canale: da lì prendo l'id e apro «Crea post»."""
+        async def channel():
+            return re.search(r"/channel/(UC[\w-]+)", page.url)
+        m = await until(channel, 40, 1)
+        if not m:
+            raise NeedHelp("YouTube non mostra il tuo canale: guarda se chiede di crearlo o una verifica.")
+        await page.goto(f"https://www.youtube.com/channel/{m[1]}/posts?show_create_dialog=1", wait_until="domcontentloaded", timeout=60000)
+
+    @staticmethod
+    async def fill(page, job, path, say):
+        await YouTubePost.compose(page)
+        me = YouTubePost
+        box = await first(page, [f"{me.dialog} #contenteditable-root", "#contenteditable-root"], 25)
+        if not box:
+            opener = await first(page, ["#commentbox-placeholder", "ytd-backstage-post-dialog-renderer #placeholder-area"], 3)
+            if opener:
+                await opener.click()
+                box = await first(page, ["#contenteditable-root"], 8)
+        if not box:
+            raise NeedHelp("YouTube non apre «Crea post»: forse sul tuo canale i Post non sono ancora attivi.")
+        await fill(page, box, job["text"][:4900])
+        inputs = f"{me.dialog} input[type=file], ytd-backstage-multi-image-select-renderer input[type=file]"
+        if not await page.locator(inputs).count():
+            await press(page, ["#image-button button", "button[aria-label*='immagin' i]", "button[aria-label*='image' i]"], "Immagine")
+        await attach(page, path, 20, inputs)
+        say("YouTube riceve la foto…")
+
+        async def ready():
+            pic = await first(page, [f"{me.dialog} img[src^='blob:']", f"{me.dialog} img[src^='data:']", "ytd-backstage-multi-image-select-renderer img[src]",
+                                     "ytd-backstage-image-renderer img[src]"], 0)
+            b = await first(page, me.submit, 0)
+            return pic and b and await b.is_enabled()
+        if not await until(ready, 120):
+            raise NeedHelp(f"Non vedo la foto nel post. {HANDOFF}")
+        await asyncio.sleep(2)
+        return me.submit
+
+    @staticmethod
+    async def done(page, job):
+        if await first(page, YouTubePost.submit, 0):
+            return None                                 # la finestra «Crea post» è ancora aperta
+        want = re.sub(r"\s+", "", job["text"])[:40]
+        for post in (await page.locator("ytd-backstage-post-thread-renderer").all())[:4]:
+            if want in re.sub(r"\s+", "", await post.inner_text()):
+                link = post.locator("a[href*='/post/']").first
+                return "https://www.youtube.com" + await link.get_attribute("href") if await link.count() else "ok"
+        return None
 
 
 class TikTok:
@@ -437,7 +507,7 @@ class TikTok:
         return [post]
 
     @staticmethod
-    async def done(page):
+    async def done(page, job):
         now = await first(page, named("Pubblica ora", "Post now"), 0)       # «controllo non finito: pubblicare lo stesso?»
         if now:
             await now.click()
@@ -487,11 +557,17 @@ class Instagram:
         return named("Condividi", "Share")
 
     @staticmethod
-    async def done(page):
+    async def done(page, job):
         return "ok" if await first(page, ["text=/(reel|post) (è stato|has been) (condiviso|shared)/i"], 0) else None
 
 
 FLOWS = {"youtube": YouTube, "tiktok": TikTok, "instagram": Instagram}
+
+
+def flow_for(job):
+    v = studio_row("SELECT kind FROM videos WHERE id=?", (job["vid"],))
+    return YouTubePost if job["platform"] == "youtube" and v and v["kind"] == "photo" else FLOWS[job["platform"]]
+
 
 # --- coda di pubblicazione -------------------------------------------------------------------------------------
 br = Browser()
@@ -542,15 +618,15 @@ async def media(job, as_video):
     return out
 
 
-async def finished(flow, jid, page):
+async def finished(flow, job, page):
     """Mentre l'utente finisce a mano: conferma del sito, annullato o finestra chiusa."""
-    if jobs.get(jid)["state"] == "cancelled":
+    if jobs.get(job["id"])["state"] == "cancelled":
         return "cancelled"
-    return "closed" if page.is_closed() else await flow.done(page)
+    return "closed" if page.is_closed() else await flow.done(page, job)
 
 
 async def run_job(job):
-    jid, name, flow = job["id"], SITES[job["platform"]]["name"], FLOWS[job["platform"]]
+    jid, name, flow = job["id"], SITES[job["platform"]]["name"], flow_for(job)
     say = lambda t: jobs.set(jid, detail=t)
     page = path = None
     pressed = False
@@ -579,7 +655,7 @@ async def run_job(job):
             say("Pubblico…")
             await press(page, button, "Pubblica")
             pressed = True
-            result = await until(lambda: flow.done(page), 240)
+            result = await until(lambda: flow.done(page, job), 240)
             if not result:
                 raise NeedHelp("Ho premuto Pubblica ma non vedo la conferma: guarda la finestra.")
         except (NeedHelp, PlaywrightError) as e:
@@ -588,7 +664,7 @@ async def run_job(job):
             jobs.set(jid, state="help", detail=msg)
             if not page.is_closed():
                 await br.focus(page)
-            result = await until(lambda: finished(flow, jid, page), HELP)
+            result = await until(lambda: finished(flow, job, page), HELP)
             if result == "cancelled":
                 return
             if result == "closed":
@@ -744,10 +820,8 @@ async def logout(platform: str):
     return {"ok": True}
 
 
-@app.post("/api/publish")
-async def publish(request: Request):
-    b = await request.json()
-    platform = str(b.get("platform", ""))
+def enqueue(platform, b):
+    """Mette in coda un video per un social. b: id, text, hd, kids, again."""
     s = site(platform)
     v = studio_row("SELECT id,title,description,kind,hq FROM videos WHERE id=? AND COALESCE(deleted,0)=0 AND status IN('liked','pending')",
                    (int(b.get("id", 0)),))
@@ -769,6 +843,42 @@ async def publish(request: Request):
                    kids=int(bool(b.get("kids"))))
     wake.set()
     return jobs.get(jid)
+
+
+@app.post("/api/publish")
+async def publish(request: Request):
+    b = await request.json()
+    return enqueue(str(b.get("platform", "")), b)
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return jobs.prefs()
+
+
+@app.post("/api/settings")
+async def set_settings(request: Request):
+    b, new = await request.json(), {}
+    if "targets" in b:
+        new["targets"] = [p for p in SITES if p in list(b["targets"])]
+    new.update({k: bool(b[k]) for k in ("hd", "kids") if k in b})
+    jobs.set_prefs(new)
+    return jobs.prefs()
+
+
+@app.post("/api/share")
+async def share(request: Request):
+    """Il tasto 📤 al centro: pubblica sui social scelti nelle Impostazioni."""
+    p, out = jobs.prefs(), []
+    if not p["targets"]:
+        raise HTTPException(409, "Scegli prima su quali social pubblicare: ⚙️ Impostazioni.")
+    vid = (await request.json()).get("id", 0)
+    for t in p["targets"]:
+        try:
+            out.append({"platform": t, "name": SITES[t]["name"], "job": enqueue(t, {"id": vid, "hd": p["hd"], "kids": p["kids"]})["id"], "error": ""})
+        except HTTPException as e:
+            out.append({"platform": t, "name": SITES[t]["name"], "job": 0, "error": e.detail})
+    return out
 
 
 @app.get("/api/jobs")

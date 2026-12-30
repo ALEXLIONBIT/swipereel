@@ -418,25 +418,21 @@ public class MainActivity extends Activity {
         LinearLayout btnRow = hbox();
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
         btnRow.setPadding(0, dp(4), 0, dp(4));
-        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️"), bCopy = iconBtn("📋"), bShare = iconBtn("📤"), bAcc = iconBtn("🔑");
+        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️"), bCopy = iconBtn("📋"), bDown = iconBtn("⬇️"), bAcc = iconBtn("🔑");
         bThink.setOnClickListener(v -> showThinking());
         bRep.setOnClickListener(v -> showReport());
         bProp.setOnClickListener(v -> showProposal(0, ""));
         bLiked.setOnClickListener(v -> showLiked());
         bSet.setOnClickListener(v -> showSettings());
         bCopy.setOnClickListener(v -> pickCopyVideos());
-        bShare.setOnClickListener(v -> {
-            android.util.Log.d("SwipeReel", "Share button clicked, current=" + current);
-            if (current != null) showShareDialog(current);
-            else toast("Nessun video da condividere");
-        });
+        bDown.setOnClickListener(v -> saveCurrent());
+        btnRow.addView(bDown);
         btnRow.addView(bThink);
         btnRow.addView(bRep);
         btnRow.addView(bProp);
         btnRow.addView(bLiked);
         btnRow.addView(bSet);
         btnRow.addView(bCopy);
-        btnRow.addView(bShare);
         bAcc.setOnClickListener(v -> showAccounts());
         btnRow.addView(bAcc);
         btnScroll.addView(btnRow);
@@ -520,6 +516,15 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Annulla tutti", (d, w) -> { dlq.clear(); dlRefresh(); toast("Download annullati"); })
                 .setPositiveButton("Continua", null).show());
         cardHolder.addView(dlTv, dp0);
+        pubTv = text("", 15, Color.WHITE, true);
+        pubTv.setPadding(dp(16), dp(12), dp(16), dp(12));
+        GradientDrawable pg = rounded(0xF0181B22, 16);
+        pg.setStroke(dp(1), ACC);
+        pubTv.setBackground(pg);
+        pubTv.setVisibility(View.GONE);
+        FrameLayout.LayoutParams pubP = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        pubP.setMargins(dp(10), 0, dp(10), dp(10));
+        cardHolder.addView(pubTv, pubP);
         dlRefresh();
 
         TextView hint = text("⬆ scorri per il prossimo  ·  ⬅ no  ·  sì ➡", 12, MUT, false);
@@ -529,12 +534,15 @@ public class MainActivity extends Activity {
         LinearLayout btns = hbox();
         btns.setGravity(Gravity.CENTER);
         btns.setPadding(0, 0, 0, dp(10));
-        TextView no = roundBtn("✖", BAD), save = roundBtn("⬇", ACC), yes = roundBtn("❤", OK);
+        TextView no = roundBtn("✖", BAD), share = roundBtn("📤", ACC), yes = roundBtn("❤", OK);
         no.setOnClickListener(v -> fling(false));
         yes.setOnClickListener(v -> fling(true));
-        save.setOnClickListener(v -> saveCurrent());
-        for (TextView t : new TextView[]{no, save, yes}) {
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(64), dp(64));
+        share.setContentDescription("Pubblica sui social scelti nelle impostazioni");
+        share.setOnClickListener(v -> shareNow());
+        share.setOnLongClickListener(v -> { if (current != null) showShareDialog(current); return true; });   // scegli al volo
+        for (TextView t : new TextView[]{no, share, yes}) {
+            int size = dp(t == share ? 74 : 64);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(size, size);
             p.setMargins(dp(16), 0, dp(16), 0);
             btns.addView(t, p);
         }
@@ -1194,6 +1202,113 @@ public class MainActivity extends Activity {
         scroll.addView(box);
         new AlertDialog.Builder(this, DIALOG).setTitle("Condividi video").setView(scroll)
                 .setNegativeButton("Chiudi", null).show();
+    }
+
+    TextView pubTv;                       // avviso sopra il video: conto alla rovescia e stato della pubblicazione
+    Runnable pubR;
+
+    static String siteName(String id) { return "youtube".equals(id) ? "YouTube" : "tiktok".equals(id) ? "TikTok" : "Instagram"; }
+
+    /** Mostra l'avviso; next (se c'e') parte dopo ms, altrimenti l'avviso sparisce. Un tocco esegue onTap. */
+    void pub(String s, Runnable onTap, int ms, Runnable next) {
+        ui.removeCallbacks(pubR);
+        pubTv.setText(s);
+        pubTv.setVisibility(View.VISIBLE);
+        pubTv.setOnClickListener(v -> { ui.removeCallbacks(pubR); pubTv.setVisibility(View.GONE); if (onTap != null) onTap.run(); });
+        pubR = next != null ? next : () -> pubTv.setVisibility(View.GONE);
+        ui.postDelayed(pubR, ms);
+    }
+
+    /** Tasto 📤 al centro: pubblica sui social scelti nelle impostazioni, con 5 secondi per annullare. */
+    void shareNow() {
+        final Item t = current;
+        if (t == null || t.trend || "source".equals(t.kind)) { toast("Nessun video da condividere"); return; }
+        Api.async(() -> new JSONObject(Api.social("/api/settings", null)), (p, e) -> {
+            if (e != null) { toast(e.getMessage()); return; }
+            JSONArray to = p.optJSONArray("targets");
+            if (to == null || to.length() == 0) { toast("Scegli dove pubblicare quando premi 📤"); showSettings(); return; }
+            StringBuilder where = new StringBuilder();
+            for (int i = 0; i < to.length(); i++) {
+                String id = to.optString(i);
+                where.append(i == 0 ? "" : ", ").append(siteName(id)).append(t.photo && "youtube".equals(id) ? " (post)" : "");
+            }
+            countdown(t, where.toString(), 5);
+        });
+    }
+
+    void countdown(Item t, String where, int left) {
+        if (left == 0) { sendToSocials(t); return; }
+        pub("📤 «" + t.title + "» esce su " + where + " tra " + left + "…\nTocca qui per annullare", () -> toast("Annullato"), 1000,
+                () -> countdown(t, where, left - 1));
+    }
+
+    void sendToSocials(Item t) {
+        pub("📤 Mando al PC…", null, 60000, null);
+        Api.async(() -> new JSONArray(Api.social("/api/share", new JSONObject().put("id", t.id).toString())), (r, e) -> {
+            if (e != null) { pub("⚠️ " + e.getMessage(), null, 8000, null); return; }
+            List<Integer> ids = new ArrayList<>();
+            StringBuilder errors = new StringBuilder();
+            for (int i = 0; i < r.length(); i++) {
+                JSONObject o = r.optJSONObject(i);
+                if (o.optInt("job") > 0) ids.add(o.optInt("job"));
+                else errors.append("\n⚠️ ").append(o.optString("error"));
+            }
+            followJobs(ids, errors.toString());
+        });
+    }
+
+    /** Stato delle pubblicazioni appena mandate, finche' il PC non ha finito. */
+    void followJobs(List<Integer> ids, String errors) {
+        if (ids.isEmpty()) { pub(errors.trim(), this::showAccounts, 10000, null); return; }
+        Api.async(() -> new JSONArray(Api.social("/api/jobs", null)), (r, e) -> {
+            if (e != null) { pub("In coda sul PC ✓" + errors, this::showAccounts, 8000, null); return; }
+            StringBuilder s = new StringBuilder();
+            boolean busy = false;
+            for (int i = 0; i < r.length(); i++) {
+                JSONObject j = r.optJSONObject(i);
+                if (!ids.contains(j.optInt("id"))) continue;
+                String st = j.optString("state");
+                String icon = "done".equals(st) ? "✅" : "error".equals(st) ? "⚠️" : "help".equals(st) ? "✋" : "cancelled".equals(st) ? "✖" : "⏫";
+                busy |= "⏫".equals(icon);
+                s.append("\n").append(icon).append(" ").append(siteName(j.optString("platform"))).append(": ").append(j.optString("detail"));
+            }
+            pub((s + errors).trim(), this::showAccounts, busy ? 4000 : 12000, busy && active ? () -> followJobs(ids, errors) : null);
+        });
+    }
+
+    /** Impostazioni del tasto Condividi: le tiene il PC, quindi valgono anche per il web. */
+    void addShareSettings(LinearLayout box) {
+        box.addView(text("📤 Il tasto Condividi pubblica su", 16, Color.WHITE, true));
+        final TextView note = text("Carico…", 12, MUT, false);
+        note.setPadding(0, dp(2), 0, dp(4));
+        box.addView(note);
+        final String[] ids = {"youtube", "instagram", "tiktok"};
+        final String[] names = {"📺 YouTube Shorts (le foto come Post)", "📷 Instagram", "🎵 TikTok", "Aspetta la versione HD", "Video creati per bambini (YouTube)"};
+        final android.widget.CheckBox[] c = new android.widget.CheckBox[5];
+        for (int i = 0; i < 5; i++) {
+            c[i] = new android.widget.CheckBox(this);
+            c[i].setText(names[i]);
+            c[i].setTextColor(i < 3 ? Color.WHITE : MUT);
+            c[i].setEnabled(false);
+            box.addView(c[i]);
+        }
+        TextView acc = button("🔑 Accessi ai social", LINE);
+        acc.setOnClickListener(v -> showAccounts());
+        box.addView(acc);
+        Api.async(() -> new JSONObject(Api.social("/api/settings", null)), (p, e) -> {
+            if (e != null) { note.setText("⚠️ " + e.getMessage()); return; }
+            note.setText("Puoi sceglierne più di uno. Vale anche per il web. Tieni premuto 📤 per scegliere al volo.");
+            String to = String.valueOf(p.optJSONArray("targets"));
+            for (int i = 0; i < 5; i++) {
+                c[i].setChecked(i < 3 ? to.contains(ids[i]) : p.optBoolean(i == 3 ? "hd" : "kids"));
+                c[i].setEnabled(true);
+                c[i].setOnCheckedChangeListener((b, on) -> Api.async(() -> {
+                    JSONArray t = new JSONArray();
+                    for (int k = 0; k < 3; k++) if (c[k].isChecked()) t.put(ids[k]);
+                    return Api.social("/api/settings", new JSONObject().put("targets", t).put("hd", c[3].isChecked()).put("kids", c[4].isChecked()).toString());
+                }, (r, x) -> note.setText(x == null ? "Salvato ✓" : "⚠️ Non salvato: " + x.getMessage())));
+            }
+        });
     }
 
     /** Mette il video in coda sul PC, che lo pubblica con il browser virtuale. */
@@ -1895,6 +2010,7 @@ public class MainActivity extends Activity {
     void showSettings() {
         LinearLayout box = vbox();
         box.setPadding(dp(22), dp(8), dp(22), dp(4));
+        addShareSettings(box);
         Switch sp = new Switch(this);
         sp.setText("⚡ Modalità veloce  ");
         sp.setTextColor(Color.WHITE);
@@ -1929,7 +2045,9 @@ public class MainActivity extends Activity {
         box.addView(addSong);
         
         box.addView(info);
-        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni").setView(box)
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(box);
+        AlertDialog dlg = new AlertDialog.Builder(this, DIALOG).setTitle("⚙️ Impostazioni").setView(scroll)
                 .setPositiveButton("Chiudi", null)
                 .setNegativeButton("Scollega", (d, w) -> {
                     prefs.edit().remove("host").remove("token").apply();
@@ -1939,7 +2057,7 @@ public class MainActivity extends Activity {
                 }).create();
         TextView dash = button("📊 Dashboard del PC", ACC);
         dash.setOnClickListener(v -> { dlg.dismiss(); showDashboard(); });
-        box.addView(dash, 0);
+        box.addView(dash);
         dlg.show();
     }
 

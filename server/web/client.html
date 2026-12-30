@@ -19,8 +19,12 @@ main{flex:1;min-height:0;display:flex;justify-content:center;align-items:center;
 #cap b{display:block;font-size:17px}#cap span{font-size:13px;color:#d5d8e2}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--mut)}
 #stamp{position:absolute;top:18px;left:0;right:0;text-align:center;font-size:42px;pointer-events:none}
-footer{display:flex;justify-content:center;gap:12px;padding:0 10px 8px}
-footer button{font-size:22px;min-width:64px}
+footer{display:flex;justify-content:center;align-items:center;gap:26px;padding:2px 10px 10px}
+footer button{width:62px;height:62px;padding:0;border-radius:50%;font-size:25px;color:#fff;transition:transform .12s}
+footer button:hover{transform:scale(1.07)}#down{background:var(--bad)}#share{background:var(--acc);width:74px;height:74px;font-size:30px}#up{background:var(--ok)}
+#nav{display:flex;flex-direction:column;gap:10px;margin-left:10px}#nav button{width:42px;height:42px;padding:0;border-radius:50%}
+@media(max-width:560px){#nav{display:none}}
+#pub{position:fixed;left:50%;transform:translateX(-50%);bottom:122px;width:max-content;max-width:94vw;display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--acc);border-radius:14px;padding:10px 14px;z-index:4;white-space:pre-line}
 #hint{text-align:center;color:var(--mut);font-size:12px;padding-bottom:6px}
 #reason{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;width:min(520px,96vw);background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;z-index:3}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.chips button{font-size:13px;padding:5px 10px}.chips button.on{background:var(--acc)}
@@ -53,11 +57,11 @@ button:disabled{opacity:.45;cursor:default}
  <button id="bRep" title="Segnala un problema">🚩</button>
  <button id="bLiked" title="Preferiti">❤️</button>
  <button id="bCopy" title="Copia un video con te">📋</button>
- <button id="bShare" title="Condividi">📤</button>
+ <button id="bDown" title="Scarica">⬇️</button>
  <button id="bAcc" title="Accessi: TikTok, YouTube, Instagram">🔑</button>
  <button id="bTimer" title="Timer dell'agente">⏰</button>
  <button id="bThink" title="Cosa pensa l'agente">🧠</button>
- <button id="bDash" title="Dashboard del PC">⚙️</button>
+ <button id="bSet" title="Impostazioni">⚙️</button>
 </header>
 <main><div id="card">
  <div id="empty">Nessun video da giudicare.<br>Accendi l'agente.</div>
@@ -66,11 +70,11 @@ button:disabled{opacity:.45;cursor:default}
  <div id="trend" hidden><span class="ico" id="tIco"></span><b id="tTitle"></b><p id="tDesc"></p><p>Ti piace?</p></div>
  <div id="cap"><b id="cTitle"></b><span id="cDesc"></span></div>
  <div id="stamp"></div>
-</div></main>
+</div><div id="nav"><button id="back" title="Precedente (↑)">▲</button><button id="next" title="Prossimo, senza votare (↓)">▼</button></div></main>
+<div id="pub" hidden></div>
 <div id="dl" hidden></div>
 <footer>
- <button id="down" title="Non mi piace (←)">👎</button><button id="back" title="Indietro (↑)">⬆</button>
- <button id="next" title="Avanti senza votare (↓)">⬇</button><button id="up" title="Mi piace (→)">👍</button>
+ <button id="down" title="Non mi piace (←)">👎</button><button id="share" title="Pubblica sui social scelti nelle Impostazioni">📤</button><button id="up" title="Mi piace (→)">👍</button>
 </footer>
 <div id="hint">→ mi piace · ← non mi piace · ↓ ↑ scorri · spazio pausa · M audio</div>
 
@@ -244,7 +248,6 @@ card.onwheel=e=>{e.preventDefault();if(Date.now()-wheelAt>450&&Math.abs(e.deltaY
 function paintSpeed(){$('speed').classList.toggle('on',localStorage.getItem('sr_speed')==='1')}
 $('speed').onclick=()=>{localStorage.setItem('sr_speed',localStorage.getItem('sr_speed')==='1'?'0':'1');paintSpeed()};
 $('agent').onclick=async()=>{await post('/enabled',{enabled:!$('agent').classList.contains('on')}).catch(e=>toast(e.message));pollStatus()};
-$('bDash').onclick=()=>window.open(au('/'),'_blank');
 
 $('bProp').onclick=()=>{
  const text=el('textarea',{placeholder:'Che video o foto vuoi?'}),photo=el('input',{type:'checkbox'}),err=el('p',{className:'mut'});
@@ -282,6 +285,7 @@ function copy(text,field){
  return Promise.resolve(ok);
 }
 const SITES=[['📺 YouTube Shorts','youtube'],['📷 Instagram Reels','instagram'],['🎵 TikTok','tiktok']];
+const NAME_OF={youtube:'YouTube',instagram:'Instagram',tiktok:'TikTok'};
 let socialHost='';                                   // dal PC: questo; da un altro: solo via Tailscale (cifrato)
 async function socialBase(){
  if(!socialHost){
@@ -359,11 +363,64 @@ function share(v){
   el('button',{textContent:'⬇ Solo scarica',onclick:go})),msg,state]);
  follow();
 }
-$('bShare').onclick=()=>{
+$('bDown').onclick=()=>{
  const it=items[pos];
- if(!it||it.trend)return toast('Nessun video da condividere');
- $('vid').pause();share(it);
+ if(!it||it.trend)return toast('Nessun video da scaricare');
+ downloadMany([it]);
 };
+
+// 📤 al centro: pubblica sui social scelti in ⚙️. Cinque secondi per ripensarci, perché esce visibile a tutti.
+let pubTimer=0;
+function pubShow(text,...buttons){clearTimeout(pubTimer);$('pub').hidden=false;$('pub').replaceChildren(el('span',{textContent:text}),...buttons)}
+function pubHide(ms=0){clearTimeout(pubTimer);pubTimer=setTimeout(()=>$('pub').hidden=true,ms)}
+$('share').onclick=async()=>{
+ const it=items[pos];
+ if(!it||it.trend||it.kind==='source')return toast('Nessun video da condividere');
+ try{
+  const p=await social('/settings');
+  if(!p.targets.length)return settings('Scegli dove pubblicare quando premi 📤');
+  const where=p.targets.map(t=>NAME_OF[t]+(t==='youtube'&&it.kind==='photo'?' (post)':'')).join(', ');
+  let left=5;
+  const tick=()=>{
+   if(!left)return send(it);
+   pubShow('📤 «'+it.title+'» esce su '+where+' tra '+left--+'…',el('button',{textContent:'Annulla',onclick:()=>pubHide()}));
+   pubTimer=setTimeout(tick,1000);
+  };
+  tick();
+ }catch(e){toast(e.message)}
+};
+async function send(it){
+ try{
+  const sent=await social('/share',{id:it.id}),ids=sent.filter(r=>r.job).map(r=>r.job),errors=sent.filter(r=>r.error).map(r=>'⚠️ '+r.error);
+  const icon={done:'✅',error:'⚠️',help:'✋',cancelled:'✖'},open=el('button',{textContent:'Apri',onclick:()=>{pubHide();$('bAcc').onclick()}});
+  const follow=async()=>{
+   const mine=ids.length?(await social('/jobs')).filter(j=>ids.includes(j.id)):[],busy=mine.some(j=>!icon[j.state]);
+   pubShow([...mine.map(j=>(icon[j.state]||'⏫')+' '+NAME_OF[j.platform]+': '+j.detail),...errors].join('\n'),open);
+   if(busy)pubTimer=setTimeout(()=>follow().catch(()=>pubHide()),3000);else pubHide(12000);
+  };
+  await follow();
+ }catch(e){pubShow('⚠️ '+e.message);pubHide(8000)}
+}
+
+// --- impostazioni: valgono anche per il telefono (le tiene il PC) -----------------------------------------------
+async function settings(note){
+ $('vid').pause();
+ const msg=el('p',{className:'mut',textContent:note||'Vale anche per il telefono. Puoi sceglierne più di uno.'}),body=[el('b',{textContent:'📤 Il tasto Condividi pubblica su'}),msg];
+ try{
+  const [p,acc]=await Promise.all([social('/settings'),social('/accounts')]);
+  const save=()=>social('/settings',{targets:boxes.filter(b=>b.checked).map(b=>b.value),hd:hd.checked,kids:kids.checked}).then(()=>msg.textContent='Salvato ✓',e=>msg.textContent='⚠️ '+e.message);
+  const box=(on,value='')=>el('input',{type:'checkbox',checked:on,value,onchange:save});
+  const boxes=SITES.map(([,id])=>box(p.targets.includes(id),id)),hd=box(p.hd),kids=box(p.kids);
+  const row=(input,label,extra='')=>el('p',{style:'margin:8px 0'},el('label',{},input,' '+label),el('span',{className:'mut',textContent:extra}));
+  body.push(...SITES.map(([label,id],i)=>row(boxes[i],label+(id==='youtube'?' (le foto come Post)':''),acc.find(a=>a.id===id).ok?'':'  · accesso da fare')),
+   el('button',{textContent:'🔑 Accessi',onclick:()=>$('bAcc').onclick()}),el('hr',{style:'border:0;border-top:1px solid var(--line);margin:14px 0'}),
+   row(hd,'Aspetta la versione HD'),row(kids,'I video sono creati per bambini (YouTube)'));
+ }catch(e){msg.textContent='⚠️ '+e.message}
+ const fast=el('input',{type:'checkbox',checked:localStorage.getItem('sr_speed')==='1',onchange:()=>$('speed').onclick()});
+ body.push(el('p',{style:'margin:8px 0'},el('label',{},fast,' ⚡ Modalità veloce: non chiede il motivo')));
+ dialog('⚙️ Impostazioni',body,[el('button',{textContent:'📊 Dashboard del PC',onclick:()=>window.open(au('/'),'_blank')})]);
+}
+$('bSet').onclick=()=>settings();
 
 // --- preferiti: come sul telefono (Elimina, Scarica, Chiudi) --------------------------------------------------
 const PICKS=[['Più vecchi di 7 giorni',v=>Date.now()/1000-v.created>7*86400],

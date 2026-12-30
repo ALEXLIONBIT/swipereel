@@ -63,12 +63,13 @@ Il programma trova il PC con SwipeReel sulla rete (o usa `SwipeReel indirizzo:po
 
 ## Accessi e pubblicazione automatica
 
-Con 🔑 **Accessi** (client PC e app) entri una volta in TikTok, YouTube e Instagram dentro un Chrome che gira sul PC su uno schermo virtuale. Da lì in poi, in 📤 **Condividi**, un clic su un social mette il video in coda e il PC lo pubblica **visibile a tutti**, con l'etichetta «creato con l'IA» dove il sito la offre e `#AI` nel testo.
+Con 🔑 **Accessi** (client PC e app) entri una volta in TikTok, YouTube e Instagram dentro un Chrome che gira sul PC su uno schermo virtuale. In ⚙️ **Impostazioni** scegli su quali social pubblica il tasto 📤 al centro (la scelta vale per telefono e web): un tocco, 5 secondi per annullare, e il PC pubblica il video **visibile a tutti**, con l'etichetta «creato con l'IA» dove il sito la offre e `#AI` nel testo.
 
 ```bash
 ./install-social.sh        # servizio a parte sulla porta 8789 (servono Google Chrome e Xvfb)
 ```
 
+- Le foto su YouTube escono come **Post** del canale, i video come Shorts. Sul telefono, tenendo premuto 📤 scegli il social al volo.
 - La password la scrivi tu nella finestra del sito: SwipeReel non la salva. Resta la sessione, in `data/browser` (fuori da git). Trattala come una password.
 - La pagina si apre solo dal PC stesso o via Tailscale, mai dalla rete locale in chiaro.
 - CAPTCHA, verifiche e pagine cambiate non vengono aggirati: la pubblicazione si ferma con ✋ e la finisci tu da «Apri la finestra».
