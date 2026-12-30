@@ -26,6 +26,7 @@ W, H = 1280, 900
 IDLE = 10 * 60                                     # il browser si chiude dopo 10 minuti senza lavori né spettatori
 HELP = 20 * 60                                     # tempo per finire a mano una pubblicazione
 HD_WAIT = 20 * 60
+CHECKS = 20 * 60                                   # controlli di YouTube prima di pubblicare
 DRY_RUN = bool(os.environ.get("SOCIAL_DRY_RUN"))
 HANDOFF = "Continua tu nella finestra e premi il tasto per pubblicare."
 
@@ -443,6 +444,21 @@ class YouTube:
         if not ai:
             raise NeedHelp("Non trovo «Contenuti alterati o sintetici»: segna «Sì», poi vai avanti e pubblica.")
         await ai.click()
+        await YouTube.go_public(page)
+        say("YouTube riceve il video…")
+
+        async def uploaded():
+            t = await page.locator("ytcp-video-upload-progress").first.inner_text()
+            return t.strip() and not re.search(r"(caricamento|uploading).*\d+\s*%", t, re.I | re.S)
+        if not await until(uploaded, 900):
+            raise NeedHelp(f"Il caricamento su YouTube è fermo. {HANDOFF}")
+        say("YouTube controlla il video: aspetto che finisca…")
+        await YouTube.checked(page)
+        return ["#done-button"]
+
+    @staticmethod
+    async def go_public(page):
+        """Avanti fino a «Visibilità», poi Pubblico."""
         public = None
         for _ in range(5):
             public = await first(page, ["tp-yt-paper-radio-button[name=PUBLIC]"], 2)
@@ -455,22 +471,36 @@ class YouTube:
         await asyncio.sleep(0.5)
         if await public.get_attribute("aria-checked") != "true":
             raise NeedHelp("La visibilità non è su «Pubblico»: impostala tu e pubblica.")
-        say("YouTube riceve il video…")
 
-        async def uploaded():
+    @staticmethod
+    async def checked(page):
+        """Aspetta i controlli di YouTube (di solito pochi minuti): pubblicare prima rischia limitazioni o la rimozione."""
+        async def over():
             t = await page.locator("ytcp-video-upload-progress").first.inner_text()
-            return t.strip() and not re.search(r"(caricamento|uploading).*\d+\s*%", t, re.I | re.S)
-        if not await until(uploaded, 900):
-            raise NeedHelp(f"Il caricamento su YouTube è fermo. {HANDOFF}")
-        return ["#done-button"]
+            return t if re.search(r"(controlli completati|checks complete)", t, re.I) else None
+        t = await until(over, CHECKS, 3)
+        if not t:
+            raise NeedHelp("YouTube sta ancora controllando il video dopo 20 minuti: riprova a pubblicarlo tu più tardi.")
+        if not re.search(r"(nessun problema|no issues)", t, re.I):
+            raise NeedHelp("YouTube ha trovato un problema nel video: leggilo nella finestra e decidi tu se pubblicarlo.")
 
     @staticmethod
     async def done(page, job):
-        boxes = ("ytcp-video-share-dialog", "ytcp-uploads-still-processing-dialog")
-        if not await first(page, boxes, 0):
+        # la conferma si riconosce dal testo: l'elemento che la contiene risulta grande zero, quindi «invisibile»
+        shared, wait = ["text=/^\\s*(Condividi un link|Share a link)\\s*$/i"], 0
+        if job.get("state") != "help":                  # se sta finendo l'utente, non si preme niente al posto suo
+            early = page.locator("ytcp-dialog").filter(has_text=re.compile("ancora controllando|still checking", re.I)).locator("#primary-action-button")
+            if await early.count() and await early.first.is_visible():
+                await early.first.click()               # «OK» = non ancora; mai «Pubblica comunque»
+                await YouTube.checked(page)
+                await press(page, ["#done-button"], "Pubblica")
+                wait = 60
+        if not await first(page, shared, wait):
             return None
-        link = await first(page, [f"{b} a[href*='youtu']" for b in boxes], 2)
-        return await link.get_attribute("href") if link else "ok"
+        box = page.locator("tp-yt-paper-dialog, ytcp-dialog, [role=dialog]").filter(has_text=re.compile("Condividi un link|Share a link", re.I)).last
+        url = re.search(r"https://(?:www\.)?(?:youtube\.com/shorts/|youtu\.be/|youtube\.com/watch\?v=)[\w-]+",
+                        re.sub(r"\s+", "", await box.inner_text()) if await box.count() else "")
+        return url[0] if url else "ok"
 
 
 class YouTubePost:
@@ -702,7 +732,7 @@ async def finished(flow, job, page):
     """Mentre l'utente finisce a mano: conferma del sito, annullato o finestra chiusa."""
     if jobs.get(job["id"])["state"] == "cancelled":
         return "cancelled"
-    return "closed" if page.is_closed() else await flow.done(page, job)
+    return "closed" if page.is_closed() else await flow.done(page, {**job, "state": "help"})
 
 
 async def run_job(job):

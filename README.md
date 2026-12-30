@@ -73,6 +73,7 @@ Con 🔑 **Accessi** (client PC e app) entri una volta in TikTok, YouTube e Inst
 - Anche dai preferiti: tocca una foto o un video e scegli 📤 Condividi.
 - La password la scrivi tu nella finestra del sito: SwipeReel non la salva. Resta la sessione, in `data/browser` (fuori da git). Trattala come una password.
 - La pagina si apre solo dal PC stesso o via Tailscale, mai dalla rete locale in chiaro.
+- Su YouTube aspetta che finiscano i controlli prima di pubblicare, e se trovano un problema chiede a te.
 - CAPTCHA, verifiche e pagine cambiate non vengono aggirati: la pubblicazione si ferma con ✋ e la finisci tu da «Apri la finestra».
 - I siti possono limitare gli account che pubblicano con strumenti automatici: usalo con moderazione.
 - Prova senza pubblicare: `SOCIAL_DRY_RUN=1 ./run-social.sh`.
