@@ -166,6 +166,7 @@ function show(){
  }
 }
 function play(){
+ if($('dlg').open&&$('dBody').querySelector('iframe'))return;      // davanti c'è TikTok o gli accessi: riparte alla chiusura
  const v=$('vid');
  v.play().catch(e=>{if(e.name!=='NotAllowedError')return;v.muted=true;v.play().catch(()=>{});toast('Audio spento: premi M o tocca il video')});
 }

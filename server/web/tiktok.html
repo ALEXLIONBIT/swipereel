@@ -33,8 +33,8 @@ function show(name){
  const s=ws=new WebSocket('ws://'+location.host+'/live');
  s.binaryType='blob';
  s.onopen=()=>s.send(JSON.stringify({t:TOK}));
- s.onmessage=e=>{const old=url;url=URL.createObjectURL(e.data);$('scr').src=url;if(old)URL.revokeObjectURL(old)};
- s.onclose=e=>{if(ws===s)fail(e.reason||'Finestra scollegata: premi di nuovo Apri.')};
+ s.onmessage=e=>{if($('msg').textContent==='Mi ricollego…')$('msg').textContent='';const old=url;url=URL.createObjectURL(e.data);$('scr').src=url;if(old)URL.revokeObjectURL(old)};
+ s.onclose=e=>{if(ws!==s)return;if(e.code===4403)return fail(e.reason);$('msg').textContent='Mi ricollego…';setTimeout(()=>{if(ws===s)show(name)},1500)};
  $('scr').focus({preventScroll:true});
 }
 function hide(){const s=ws;ws=null;if(s)s.close();$('view').hidden=true}
@@ -105,6 +105,7 @@ function listen(){
  s.onclose=e=>{if(e.code!==4403)setTimeout(listen,2000)};
 }
 $('snd').onclick=()=>{if(ac)ac.state==='running'?ac.suspend():ac.resume()};
+document.addEventListener('visibilitychange',()=>{if(ac)document.hidden?ac.suspend():ac.resume()});      // app in secondo piano: silenzio
 let woke=false;                                          // i browser accendono l'audio solo dopo il primo tocco
 addEventListener('pointerdown',e=>{if(!woke&&ac&&e.target!==$('snd')){woke=true;ac.resume()}},true);
 

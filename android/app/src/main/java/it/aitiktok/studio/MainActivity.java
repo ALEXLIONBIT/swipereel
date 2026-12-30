@@ -205,7 +205,7 @@ public class MainActivity extends Activity {
         super.onResume();
         active = true;
         foreground = true;
-        if (card != null) { startLoops(); if (current != null && !paused) video.start(); }
+        if (card != null) { startLoops(); if (current != null && !paused) startVideo(); }
     }
 
     @Override protected void onPause() {
@@ -234,7 +234,7 @@ public class MainActivity extends Activity {
             if (!f.exists() || f.length() == 0) Api.download("/api/trendcards/" + t.id + "/audio", f);
             return f;
         }, (f, e) -> {
-            if (e != null || current != t || !active) return;
+            if (e != null || current != t || !active || quiet) return;
             try {
                 stopPreview();
                 preview = new MediaPlayer();
@@ -722,7 +722,22 @@ public class MainActivity extends Activity {
             mp.setLooping(true);
         });
         video.setOnErrorListener((mp, w, x) -> true);
-        video.start();
+        startVideo();
+    }
+
+    boolean quiet;                        // c'e' TikTok (o gli accessi) davanti: qui sotto non deve suonare niente
+
+    void startVideo() { if (!quiet) video.start(); }
+
+    /** Zitto finche' la finestra e' aperta, anche se nel frattempo arriva un video nuovo; poi riprende da dov'era. */
+    void setQuiet(boolean on) {
+        quiet = on;
+        if (video == null) return;
+        if (on) { stopPreview(); video.pause(); }
+        else if (active && current != null) {
+            if (current.trend) playPreview(current);
+            else if (!current.photo && !paused) video.start();
+        }
     }
 
     // ------------------------------------------------------------------ swipe
@@ -1387,7 +1402,8 @@ public class MainActivity extends Activity {
             col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
             d.setContentView(col);
             d.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            d.setOnDismissListener(x -> web.destroy());
+            d.setOnDismissListener(x -> { web.destroy(); setQuiet(false); });
+            setQuiet(true);
             d.show();
             web.loadUrl(base + path + "#t=" + Uri.encode(Api.token));
         });
@@ -1538,7 +1554,7 @@ public class MainActivity extends Activity {
         try { rec.stop(); } catch (RuntimeException e) { if (recFile != null) { recFile.delete(); recFile = null; } }
         rec.release();
         rec = null;
-        if (video != null && current != null && !paused && active) video.start();
+        if (video != null && current != null && !paused && active) startVideo();
     }
 
     File takeRec() {

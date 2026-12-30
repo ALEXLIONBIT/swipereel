@@ -256,7 +256,11 @@ class Browser:
 
     async def _cast(self):
         await self.page.bring_to_front()
-        await self.cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 65, "maxWidth": W, "maxHeight": max(H, 1200)})
+        try:
+            await self.cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 65, "maxWidth": W, "maxHeight": max(H, 1200)})
+        except PlaywrightError as e:
+            if "already active" not in str(e):           # la sta già guardando qualcun altro: va bene così
+                raise
 
     async def _frame(self, cdp, e):
         if cdp is self.cdp:
@@ -1193,8 +1197,12 @@ async def live(ws: WebSocket):
             m = await ws.receive_json()
             with contextlib.suppress(PlaywrightError):
                 await br.input(m)
-    except (WebSocketDisconnect, asyncio.TimeoutError, ValueError, TypeError, AttributeError, RuntimeError, PlaywrightError):
+    except WebSocketDisconnect:
         pass
+    except (asyncio.TimeoutError, ValueError, TypeError, AttributeError, RuntimeError, PlaywrightError) as e:
+        print("social: finestra", type(e).__name__, str(e).splitlines()[:1], flush=True)
+        with contextlib.suppress(Exception):
+            await ws.close(1011)
     finally:
         if inside:
             await br.unwatch(ws)
