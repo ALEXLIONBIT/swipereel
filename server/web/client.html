@@ -452,7 +452,7 @@ async function pollStatus(){
   const s=await api('/status'),ph=s.state.phase;
   $('agent').textContent=s.enabled?'Agente ON':'Agente OFF';$('agent').classList.toggle('on',s.enabled);
   $('status').textContent=(NAMES[ph]||(s.enabled?'Attivo':'Agente spento'))+(ph==='video'?' '+(s.state.progress||0)+'%':'')
-   +' · '+s.pending+' da giudicare'+(s.timer?' · ⏰ '+s.timer:'');
+   +' · '+items.filter(it=>!it.trend).length+' da giudicare'+(s.timer?' · ⏰ '+s.timer:'');
  }catch(e){$('status').textContent='⚠️ PC non raggiungibile'}
 }
 

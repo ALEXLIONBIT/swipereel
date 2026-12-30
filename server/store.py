@@ -144,8 +144,9 @@ class Store:
         return [dict(r) for r in rows]
 
     def count(self, status):
+        """Come list(): quelli eliminati non contano, altrimenti restano «da giudicare» video che non si vedono."""
         with self.lock:
-            return self.db.execute("SELECT COUNT(*) c FROM videos WHERE status=?", (status,)).fetchone()["c"]
+            return self.db.execute("SELECT COUNT(*) c FROM videos WHERE status=? AND COALESCE(deleted,0)=0", (status,)).fetchone()["c"]
 
     def set_status(self, vid, status, file=None):
         with self.lock:
