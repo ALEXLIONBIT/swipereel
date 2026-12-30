@@ -5,3 +5,5 @@ qrcode
 pillow
 requests
 faster-whisper
+playwright
+websockets

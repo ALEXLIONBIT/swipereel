@@ -74,11 +74,12 @@ public class WatchService extends Service {
         while (running) {
             try {
                 String host = p.getString("host", "");
-                if (!host.isEmpty() && p.getBoolean("ring", true)) {
+                if (!host.isEmpty()) {
                     if (!host.equals(Api.home) || !p.getString("host2", "").equals(Api.alt))
                         Api.configure(host, p.getString("host2", ""), p.getString("token", ""));
                     // domande (schede trend): squillo
-                    JSONArray cards = new JSONArray(Api.get("/api/trendcards?limit=30"));
+                    boolean ringOn = p.getBoolean("ring", true);
+                    JSONArray cards = ringOn ? new JSONArray(Api.get("/api/trendcards?limit=30")) : new JSONArray();
                     Set<String> asked = new HashSet<>(p.getStringSet("asked", new HashSet<>()));
                     for (int k = 0; k < cards.length(); k++) {
                         JSONObject c = cards.optJSONObject(k);
@@ -97,7 +98,7 @@ public class WatchService extends Service {
                     for (int k = 0; k < feed.length(); k++) {
                         if (seen.add(String.valueOf(feed.optJSONObject(k).optInt("id")))) fresh++;
                     }
-                    if (fresh > 0) {
+                    if (fresh > 0 && ringOn) {
                         p.edit().putStringSet("notified", seen).apply();
                         if (!MainActivity.foreground && System.currentTimeMillis() - lastVideoNote > 10 * 60 * 1000L) {
                             lastVideoNote = System.currentTimeMillis();
@@ -108,12 +109,35 @@ public class WatchService extends Service {
                             getSystemService(NotificationManager.class).notify(2, n);
                         }
                     }
+                    prefetch(feed);
                 }
             } catch (Exception e) {
                 android.util.Log.w("SwipeReel", "ascolto: " + e);   // server non raggiungibile (fuori dal Wi-Fi o PC spento): riprovo dopo
             }
             try { Thread.sleep(15000); } catch (InterruptedException e) { return; }
         }
+    }
+
+    /** Scarica in anticipo i video in attesa, cosi' aprendo l'app sono gia' sul telefono. */
+    private void prefetch(JSONArray feed) {
+        Set<String> wanted = new HashSet<>();
+        for (int k = 0; k < feed.length(); k++) {
+            JSONObject o = feed.optJSONObject(k);
+            wanted.add(Api.videoName(o.optInt("id"), o.optInt("hq"), "photo".equals(o.optString("kind"))));
+        }
+        for (int k = 0; k < feed.length() && running; k++) {
+            JSONObject o = feed.optJSONObject(k);
+            try {
+                Api.video(getCacheDir(), o.optInt("id"), o.optInt("hq"), "photo".equals(o.optString("kind")));
+            } catch (Exception e) {
+                android.util.Log.w("SwipeReel", "download " + o.optInt("id") + ": " + e);
+            }
+        }
+        // via dalla cache i video vecchi che non sono piu' in attesa
+        java.io.File[] old = getCacheDir().listFiles();
+        if (old != null) for (java.io.File f : old)
+            if (f.getName().matches("v\\d+.*\\.(mp4|png)(\\.part)?") && !wanted.contains(f.getName())
+                    && System.currentTimeMillis() - f.lastModified() > 86400000L) f.delete();
     }
 
     /** Niente squillo dalle 21 alle 8 e quando e' attivo Non disturbare: solo notifiche normali. */

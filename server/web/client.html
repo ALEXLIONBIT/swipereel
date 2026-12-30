@@ -26,12 +26,23 @@ footer button{font-size:22px;min-width:64px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.chips button{font-size:13px;padding:5px 10px}.chips button.on{background:var(--acc)}
 dialog{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:16px;width:min(620px,94vw);max-height:90vh;padding:16px}
 dialog::backdrop{background:#000a}
+#dlg:has(iframe){width:min(1100px,96vw);height:92vh;max-height:92vh}#dlg:has(iframe) #dBody{flex:1;overflow:hidden}
+#dBody iframe{display:block;width:100%;height:100%;border:0}
 dialog h2{margin:0 0 10px;font-size:18px}
 input,textarea{background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:9px;font:inherit}
 input[type=text],textarea{width:100%}textarea{min-height:90px}
 .end{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
-.grid img{width:100%;aspect-ratio:9/16;background:var(--bg);object-fit:cover;border-radius:10px;cursor:pointer}
+.grid img{display:block;width:100%;aspect-ratio:9/16;background:var(--bg);object-fit:cover;border-radius:10px;cursor:pointer}
+/* scorre solo il contenuto: titolo e tasti in fondo (Chiudi, Elimina, Scarica) restano sempre in vista */
+dialog[open]{display:flex;flex-direction:column}
+#dBody{overflow:auto;min-height:0}.end{flex-wrap:wrap}
+button:disabled{opacity:.45;cursor:default}
+.cell{position:relative}
+.cell.sel::after{content:'✓';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;color:#fff;background:#ff5d6c99;border-radius:10px;pointer-events:none}
+.picks{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:8px;position:sticky;top:0;z-index:1;background:var(--card)}
+.picks button{font-size:13px;padding:5px 10px}
+#dl{position:fixed;left:50%;transform:translateX(-50%);top:60px;max-width:94vw;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 14px;font-size:13px;z-index:2}
 .th{border-bottom:1px solid var(--line);padding:8px 0;white-space:pre-wrap}.mut{color:var(--mut);font-size:13px}
 [hidden]{display:none!important}
 </style></head><body>
@@ -43,6 +54,7 @@ input[type=text],textarea{width:100%}textarea{min-height:90px}
  <button id="bLiked" title="Preferiti">❤️</button>
  <button id="bCopy" title="Copia un video con te">📋</button>
  <button id="bShare" title="Condividi">📤</button>
+ <button id="bAcc" title="Accessi: TikTok, YouTube, Instagram">🔑</button>
  <button id="bTimer" title="Timer dell'agente">⏰</button>
  <button id="bThink" title="Cosa pensa l'agente">🧠</button>
  <button id="bDash" title="Dashboard del PC">⚙️</button>
@@ -55,6 +67,7 @@ input[type=text],textarea{width:100%}textarea{min-height:90px}
  <div id="cap"><b id="cTitle"></b><span id="cDesc"></span></div>
  <div id="stamp"></div>
 </div></main>
+<div id="dl" hidden></div>
 <footer>
  <button id="down" title="Non mi piace (←)">👎</button><button id="back" title="Indietro (↑)">⬆</button>
  <button id="next" title="Avanti senza votare (↓)">⬇</button><button id="up" title="Mi piace (→)">👍</button>
@@ -95,7 +108,7 @@ function dialog(title,body,buttons=[]){
  $('dTitle').textContent=title;$('dBody').replaceChildren(...body);
  $('dEnd').replaceChildren(...buttons,el('button',{textContent:'Chiudi',onclick:()=>$('dlg').close()}));
  if(!$('dlg').open)$('dlg').showModal();
- $('dlg').scrollTop=0;                  // il focus sul tasto in fondo la aprirebbe già scorsa giù
+ $('dBody').scrollTop=0;                // ogni finestra nuova parte dall'alto
 }
 $('dlg').addEventListener('close',()=>{
  if($('dlg').open)return;                 // l'evento può arrivare dopo che si è già aperta la finestra successiva
@@ -261,16 +274,36 @@ $('bRep').onclick=()=>{
 };
 
 // --- condividi ----------------------------------------------------------------------------------------------
-// Dal browser non si può allegare il file a YouTube/Instagram/TikTok: preparo testo e file e apro la pagina di caricamento.
+// Un clic e pubblica il PC: server/social.py (porta 8789) usa il browser virtuale con gli accessi fatti da 🔑.
 function copy(text,field){
  if(navigator.clipboard&&isSecureContext)return navigator.clipboard.writeText(text).then(()=>true,()=>false);
  const a=field||document.body.appendChild(el('textarea',{value:text}));   // da un altro PC (http) l'API degli appunti non c'è
  a.select();const ok=document.execCommand('copy');if(!field)a.remove();
  return Promise.resolve(ok);
 }
-const SITES=[['📺 YouTube Shorts','YouTube','https://www.youtube.com/upload'],
- ['📷 Instagram Reels','Instagram (tasto «Crea»)','https://www.instagram.com/'],
- ['🎵 TikTok','TikTok','https://www.tiktok.com/tiktokstudio/upload']];
+const SITES=[['📺 YouTube Shorts','youtube'],['📷 Instagram Reels','instagram'],['🎵 TikTok','tiktok']];
+let socialHost='';                                   // dal PC: questo; da un altro: solo via Tailscale (cifrato)
+async function socialBase(){
+ if(!socialHost){
+  const h=location.hostname;
+  if(h==='localhost'||h==='127.0.0.1'||h.startsWith('100.'))socialHost=h;
+  else{const ts=(await api('/status')).ts;if(!ts)throw new Error('Serve Tailscale acceso sul PC');socialHost=ts.split(':')[0]}
+ }
+ return 'http://'+socialHost+':8789';
+}
+async function social(path,body){
+ const h={};if(TOK)h['X-Token']=TOK;if(body)h['Content-Type']='application/json';
+ let r;
+ try{r=await fetch(await socialBase()+'/api'+path,{method:body?'POST':'GET',headers:h,body:body?JSON.stringify(body):undefined})}
+ catch(e){throw new Error('Il servizio di pubblicazione non risponde (da un altro PC serve Tailscale)')}
+ const j=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error(j.detail||'Errore '+r.status);
+ return j;
+}
+$('bAcc').onclick=async()=>{
+ $('vid').pause();
+ try{dialog('🔑 Accessi',[el('iframe',{src:await socialBase()+'/accessi#t='+encodeURIComponent(TOK),title:'Accessi'})])}catch(e){toast(e.message)}
+};
 // Nome del file = titolo del video, senza i caratteri che i nomi dei file non possono avere.
 function fileName(v,ext){
  const n=(v.title||'').replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g,' ').replace(/\s+/g,' ').replace(/^[. ]+|[. ]+$/g,'');
@@ -290,23 +323,41 @@ async function downloadHd(v,say,asVideo){
 }
 function share(v){
  const text=el('textarea',{value:v.title+'\n\n'+v.description+'\n\n#SwipeReel #Shorts #TikTok #Reels'});
- const msg=el('p',{className:'mut',textContent:'Copio il testo, scarico il file e apro la pagina di caricamento.'});
+ const msg=el('p',{className:'mut',textContent:'Un clic e il PC lo pubblica da solo, visibile a tutti, con l’etichetta «creato con l’IA».'});
  const say=m=>msg.textContent=m;
  let busy=false;
- const go=async(site,url)=>{
+ const go=async()=>{
   if(busy)return;busy=true;
-  const copied=url?copy(text.value,text):null;                 // subito, finché vale il clic
-  if(url)window.open(url,'_blank','noopener');
-  try{
-   const f=await downloadHd(v,say,v.kind==='photo'&&site==='YouTube'),ok=await copied;
-   say('Scaricato '+f.name+' '+f.what+'.'+(url?' Trascinalo su '+site+(ok?' e incolla il testo.':'. Il testo copialo dal riquadro qui sopra.'):''));
-  }catch(e){say('⚠️ '+e.message)}
+  try{const f=await downloadHd(v,say);say('Scaricato '+f.name+' '+f.what+'.')}catch(e){say('⚠️ '+e.message)}
   busy=false;
  };
- const sites=SITES.map(([label,site,url])=>el('button',{className:'acc',textContent:label,onclick:()=>go(site,url)}));
- dialog('📤 Condividi «'+v.title+'»',[text,el('p',{style:'display:flex;flex-wrap:wrap;gap:8px'},...sites,
+ const hd=el('input',{type:'checkbox',checked:true}),kids=el('input',{type:'checkbox'}),state=el('div');
+ const publish=async(site,again)=>{
+  try{await social('/publish',{id:v.id,platform:site,text:text.value,hd:hd.checked,kids:kids.checked,again});say('In coda ✓ Puoi chiudere: continua il PC.');follow()}
+  catch(e){
+   if(!again&&e.message.startsWith('Già pubblicato')){if(confirm(e.message+' Pubblicarlo un’altra volta?'))return publish(site,true);return}
+   say('⚠️ '+e.message);
+  }
+ };
+ let timer=0;
+ const follow=async()=>{                                          // stato delle pubblicazioni di questo video
+  clearTimeout(timer);
+  if(!state.isConnected)return;
+  try{
+   const mine=(await social('/jobs')).filter(j=>j.vid===v.id).slice(0,4),icon={done:'✅',error:'⚠️',help:'✋',cancelled:'✖'};
+   state.replaceChildren(...mine.map(j=>el('div',{className:'th'},(icon[j.state]||'⏫')+' '+SITES.find(s=>s[1]===j.platform)[0].slice(3)+': '+j.detail+' ',
+    ...(j.state==='help'?[el('button',{textContent:'Apri la finestra',onclick:()=>$('bAcc').onclick()})]:[]),
+    ...(/^https:\/\//.test(j.url)?[el('a',{href:j.url,target:'_blank',rel:'noopener',textContent:'Guarda',style:'color:#a594ff'})]:[]))));
+  }catch(e){}
+  timer=setTimeout(follow,3000);
+ };
+ const sites=SITES.map(([label,site])=>el('button',{className:'acc',textContent:label,onclick:async e=>{e.target.disabled=true;await publish(site);e.target.disabled=false}}));
+ const opts=el('p',{style:'display:flex;flex-wrap:wrap;gap:14px'},...(v.hq===1?[]:[el('label',{},hd,' Aspetta l’HD')]),el('label',{},kids,' Video creato per bambini (YouTube)'));
+ dialog('📤 Condividi «'+v.title+'»',[text,opts,el('p',{style:'display:flex;flex-wrap:wrap;gap:8px'},...sites,
+  el('button',{textContent:'🔑 Accessi',onclick:()=>$('bAcc').onclick()}),
   el('button',{textContent:'📋 Copia testo',onclick:async()=>say(await copy(text.value,text)?'Testo copiato.':'Selezionalo e copialo a mano.')}),
-  el('button',{textContent:'⬇ Solo scarica',onclick:()=>go()})),msg]);
+  el('button',{textContent:'⬇ Solo scarica',onclick:go})),msg,state]);
+ follow();
 }
 $('bShare').onclick=()=>{
  const it=items[pos];
@@ -314,12 +365,64 @@ $('bShare').onclick=()=>{
  $('vid').pause();share(it);
 };
 
+// --- preferiti: come sul telefono (Elimina, Scarica, Chiudi) --------------------------------------------------
+const PICKS=[['Più vecchi di 7 giorni',v=>Date.now()/1000-v.created>7*86400],
+ ['Più vecchi di 30 giorni',v=>Date.now()/1000-v.created>30*86400],
+ ['Tutti tranne gli ultimi 10',(v,i)=>i>=10],['Seleziona tutti',()=>true],['Nessuno',()=>false]];
+
 $('bLiked').onclick=async()=>{
  const list=await api('/liked');
- const grid=el('div',{className:'grid'},...list.map(v=>el('img',{src:au('/api/thumb/'+v.id),title:v.title,loading:'lazy',onclick:()=>openLiked(v)})));
+ const sel=new Set(),cells=new Map();
+ let mode='';                                   // '' guarda · 'del' scegli cosa eliminare · 'dl' scegli cosa scaricare
+ const grid=el('div',{className:'grid'},...list.map(v=>{
+  const c=el('div',{className:'cell',onclick:()=>{if(!mode)return openLiked(v);if(!sel.delete(v.id))sel.add(v.id);paint()}},
+   el('img',{src:au('/api/thumb/'+v.id),title:v.title,alt:v.title,loading:'lazy'}));
+  cells.set(v.id,c);return c;
+ }));
+ const picks=el('div',{className:'picks',hidden:true},...PICKS.map(([label,match])=>el('button',{textContent:label,onclick:()=>{
+  sel.clear();list.forEach((v,i)=>{if(match(v,i))sel.add(v.id)});paint()}})));
+
+ const setMode=m=>{mode=m;sel.clear();paint()};
+ const remove=async()=>{
+  const ids=[...sel];
+  if(!confirm('Eliminare '+ids.length+(ids.length===1?' elemento?':' elementi?')+'\nVengono cancellati dal PC e non si possono recuperare. L’agente ricorda comunque che ti erano piaciuti.'))return;
+  try{await post('/liked/delete',{ids});await $('bLiked').onclick()}catch(e){$('dTitle').textContent='⚠️ '+e.message}
+ };
+ const save=()=>{const picked=list.filter(v=>sel.has(v.id));$('dlg').close();downloadMany(picked)};
+ function paint(){
+  for(const [id,c] of cells)c.classList.toggle('sel',sel.has(id));
+  $('dTitle').textContent=mode==='del'?'Clicca ciò che vuoi eliminare':mode==='dl'?'Clicca i video da scaricare':'❤️ Preferiti ('+list.length+')';
+  picks.hidden=mode!=='del';
+  const actions=mode
+   ?[el('button',{textContent:'Annulla',onclick:()=>setMode('')}),
+     el('button',{className:'acc',textContent:(mode==='del'?'🗑 Elimina (':'⬇ Scarica (')+sel.size+')',disabled:!sel.size,onclick:mode==='del'?remove:save})]
+   :[el('button',{textContent:'🗑 Elimina',onclick:()=>setMode('del')}),el('button',{textContent:'⬇ Scarica',onclick:()=>setMode('dl')})];
+  $('dEnd').replaceChildren(...actions,el('button',{textContent:'Chiudi',onclick:()=>$('dlg').close()}));
+ }
  $('vid').pause();
- dialog('❤️ Preferiti ('+list.length+')',[grid]);
+ dialog('❤️ Preferiti ('+list.length+')',[picks,grid]);
+ paint();
 };
+
+// Uno alla volta, anche a finestra chiusa: per ognuno il PC prepara l'HD, poi il browser lo salva nei Download.
+const dlQueue=[];
+let dlBusy=false;
+async function downloadMany(videos){
+ dlQueue.push(...videos.filter(v=>!dlQueue.some(q=>q.id===v.id)));
+ if(dlBusy)return;
+ dlBusy=true;
+ let done=0,failed=0;
+ while(dlQueue.length){
+  const v=dlQueue[0];
+  const say=m=>{$('dl').hidden=false;$('dl').textContent='⬇ '+(done+failed+1)+' di '+(done+failed+dlQueue.length)+' · «'+v.title+'» '+m};
+  say('');
+  try{await downloadHd(v,say);done++}catch(e){failed++}
+  dlQueue.shift();
+ }
+ $('dl').textContent='⬇ Scaricati '+done+(failed?', '+failed+' non riusciti':'')+' ✓';
+ dlBusy=false;
+ setTimeout(()=>{if(!dlBusy)$('dl').hidden=true},6000);
+}
 function openLiked(v){
  const media=el(v.kind==='photo'?'img':'video',{src:au(v.url),controls:true,autoplay:true,loop:true});
  media.style.cssText='width:100%;max-height:60vh;object-fit:contain';

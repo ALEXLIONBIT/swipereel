@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SwipeReel · Accessi</title>
+<style>
+:root{--bg:#181b22;--dark:#0f1115;--line:#262b36;--tx:#e8eaf0;--mut:#8b93a7;--ok:#3ddc84;--bad:#ff5d6c;--acc:#7c5cff}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;padding:12px;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,sans-serif}
+button{background:var(--line);color:var(--tx);border:0;border-radius:10px;padding:9px 12px;font:inherit;cursor:pointer}
+button.acc{background:var(--acc);color:#fff}button:disabled{opacity:.45}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--line)}
+.row b{flex:1;min-width:120px}.row .d{flex-basis:100%}.mut{color:var(--mut);font-size:13px}.ok{color:var(--ok)}.bad{color:var(--bad)}
+h3{margin:18px 0 2px;font-size:15px}a{color:#a594ff}
+#view{margin-top:12px}#bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center}
+#box{overflow:auto;border-radius:10px;background:#000;max-height:85vh}#scr{display:block;width:100%;cursor:default;touch-action:none;outline:none}
+#scr.big{width:1100px;max-width:none;touch-action:pan-x pan-y}
+#kb{width:100%;margin-top:8px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--dark);color:var(--tx);font:inherit}
+</style></head><body>
+<div id="err" class="bad" hidden></div>
+<div id="acc"></div>
+<div id="view" hidden>
+ <div id="bar"><b id="vt" style="flex:1"></b><button data-k="back" title="Indietro">←</button><button data-k="reload" title="Ricarica">⟳</button>
+  <button id="zoom" title="Ingrandisci">🔍</button><button data-key="Tab">Tab</button><button data-key="Enter">Invio</button><button id="vx" class="acc">Ho finito</button></div>
+ <div id="box"><img id="scr" tabindex="0" draggable="false" alt="Apro la finestra…"></div>
+ <input id="kb" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Dal telefono: tocca il campo qui sopra, poi scrivi qui">
+ <p class="mut">Dal PC scrivi direttamente nella finestra. SwipeReel non salva la password: resta solo l’accesso, su questo PC.</p>
+</div>
+<h3>Pubblicazioni</h3><div id="jobs" class="mut">Nessuna.</div>
+<script>
+const $=id=>document.getElementById(id);
+const TOK=new URLSearchParams(location.hash.slice(1)).get('t')||'';
+history.replaceState(null,'','/accessi');
+// I titoli arrivano dall'AI: si scrivono sempre come testo, mai come HTML.
+function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
+function fail(m){$('err').hidden=!m;$('err').textContent=m?'⚠️ '+m:''}
+async function api(path,post){
+ const r=await fetch('/api'+path,{method:post?'POST':'GET',headers:TOK?{'X-Token':TOK}:{}});
+ const j=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error(j.detail||'Errore '+r.status);
+ return j;
+}
+const ICON={tiktok:'🎵',youtube:'📺',instagram:'📷'},NAME={tiktok:'TikTok',youtube:'YouTube',instagram:'Instagram'};
+const STATE={queued:'🕒',hd:'🕒',uploading:'⏫',help:'✋',done:'✅',error:'⚠️',cancelled:'✖'};
+
+let opening=false;
+async function accounts(){
+ const list=await api('/accounts');
+ if(opening)return;
+ $('acc').replaceChildren(...list.map(a=>el('div',{className:'row'},el('b',{textContent:ICON[a.id]+' '+a.name}),
+  el('span',{className:a.ok?'ok':'mut',textContent:a.ok?'Collegato':'Non collegato'}),
+  el('button',{className:a.ok?'':'acc',textContent:a.ok?'Apri':'Accedi',onclick:async e=>{
+   opening=true;fail('');
+   for(const b of $('acc').querySelectorAll('button'))b.disabled=true;
+   e.target.textContent='Apro…';
+   try{await api('/accounts/'+a.id+'/open',true);show(a.name)}catch(x){fail(x.message)}
+   opening=false;accounts().catch(()=>{});
+  }}),
+  ...(a.ok?[el('button',{textContent:'Esci',onclick:async()=>{if(!confirm('Scollegare '+a.name+' da SwipeReel?'))return;
+   try{await api('/accounts/'+a.id+'/logout',true)}catch(x){fail(x.message)}accounts().catch(()=>{})}})]:[]))));
+}
+async function jobs(){
+ const list=await api('/jobs');
+ if(!list.length)return;
+ $('jobs').className='';
+ $('jobs').replaceChildren(...list.map(j=>el('div',{className:'row'},el('b',{textContent:STATE[j.state]+' '+NAME[j.platform]+' · '+j.title}),
+  ...(j.state==='help'?[el('button',{className:'acc',textContent:'Apri la finestra',onclick:()=>show(NAME[j.platform])})]:[]),
+  ...(['queued','hd','help'].includes(j.state)?[el('button',{textContent:'Annulla',onclick:()=>api('/jobs/'+j.id+'/cancel',true).catch(x=>fail(x.message)).then(jobs)})]:[]),
+  el('span',{className:'d '+(j.state==='error'?'bad':'mut')},j.detail,...(/^https:\/\//.test(j.url)?[' ',el('a',{href:j.url,target:'_blank',rel:'noopener',textContent:'Guarda'})]:[])))));
+}
+
+// --- finestra del browser virtuale -------------------------------------------------------------------------
+let ws=null,url='';
+const send=m=>{if(ws&&ws.readyState===1)ws.send(JSON.stringify(m))};
+function show(name){
+ hide();$('view').hidden=false;$('vt').textContent=name;
+ const s=ws=new WebSocket('ws://'+location.host+'/live');
+ s.binaryType='blob';
+ s.onopen=()=>s.send(JSON.stringify({t:TOK}));
+ s.onmessage=e=>{const old=url;url=URL.createObjectURL(e.data);$('scr').src=url;if(old)URL.revokeObjectURL(old)};
+ s.onclose=e=>{if(ws===s)fail(e.reason||'Finestra scollegata: premi di nuovo Apri.')};
+ $('view').scrollIntoView({behavior:'smooth'});$('scr').focus({preventScroll:true});
+}
+function hide(){const s=ws;ws=null;if(s)s.close();$('view').hidden=true}
+$('vx').onclick=()=>{hide();setTimeout(refresh,500)};
+for(const b of document.querySelectorAll('#bar [data-k]'))b.onclick=()=>send({k:b.dataset.k});
+for(const b of document.querySelectorAll('#bar [data-key]'))b.onclick=()=>send({k:'key',t:b.dataset.key});
+const scr=$('scr'),at=e=>{const r=scr.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height}};
+let moved=0;
+// col dito: un tocco è un clic, trascinare scorre la pagina (o l'immagine, se ingrandita)
+let finger=null;
+scr.onpointerdown=e=>{
+ if(e.pointerType==='touch'){finger={y:e.clientY,x0:e.clientX,y0:e.clientY};return}
+ e.preventDefault();scr.focus({preventScroll:true});scr.setPointerCapture(e.pointerId);send({k:'down',...at(e)});
+};
+scr.onpointerup=e=>{
+ if(e.pointerType==='touch'){
+  if(finger&&Math.hypot(e.clientX-finger.x0,e.clientY-finger.y0)<10){send({k:'down',...at(e)});send({k:'up',...at(e)})}
+  finger=null;return;
+ }
+ send({k:'up',...at(e)});
+};
+scr.onpointercancel=()=>finger=null;
+scr.onpointermove=e=>{
+ if(Date.now()-moved<=40)return;
+ moved=Date.now();
+ if(e.pointerType!=='touch')return send({k:'move',...at(e)});
+ if(finger&&!scr.classList.contains('big')&&Math.abs(e.clientY-finger.y)>4){send({k:'wheel',dy:(finger.y-e.clientY)*3,...at(e)});finger.y=e.clientY}
+};
+$('zoom').onclick=()=>scr.classList.toggle('big');
+scr.addEventListener('wheel',e=>{e.preventDefault();send({k:'wheel',dy:e.deltaY,...at(e)})},{passive:false});
+const KEYS=['Enter','Backspace','Delete','Tab','Escape','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'];
+scr.onkeydown=e=>{
+ if(KEYS.includes(e.key))send({k:'key',t:e.key});
+ else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a')send({k:'key',t:'Control+a'});
+ else if(e.key.length===1&&(!e.ctrlKey&&!e.metaKey||e.getModifierState('AltGraph')))send({k:'text',t:e.key});
+ else return;                                          // Ctrl+V passa dall'evento «paste»
+ e.preventDefault();
+};
+document.addEventListener('paste',e=>{if(document.activeElement===scr){send({k:'text',t:e.clipboardData.getData('text')});e.preventDefault()}});
+// tastiera del telefono: non manda i singoli tasti, quindi il campo fa da ponte e si svuota subito
+$('kb').oninput=e=>{const t=e.target.value;if(t&&!e.isComposing){send({k:'text',t});e.target.value=''}};
+$('kb').addEventListener('compositionend',e=>{if(e.target.value){send({k:'text',t:e.target.value});e.target.value=''}});
+$('kb').onkeydown=e=>{if(e.key==='Enter'||e.key==='Tab'||e.key==='Backspace'&&!e.target.value){send({k:'key',t:e.key});e.preventDefault()}};
+
+function refresh(){return Promise.all([accounts(),jobs()]).catch(x=>fail(x.message))}
+refresh();setInterval(refresh,4000);
+</script></body></html>

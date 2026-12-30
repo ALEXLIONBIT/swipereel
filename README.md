@@ -42,7 +42,7 @@ Tutto gira in locale sul tuo PC. Nessun servizio a pagamento, nessun dato esce d
 
 ## Client PC (Linux e Windows)
 
-Lo swipe anche dal computer: video, voti con il motivo, schede trend, proposte, segnalazioni, preferiti, timer e condividi (📤 prepara l'HD, copia il testo, scarica il file e apre YouTube, Instagram o TikTok). Scarica il file dalle [release](https://github.com/ALEXLIONBIT/swipereel/releases):
+Lo swipe anche dal computer: video, voti con il motivo, schede trend, proposte, segnalazioni, preferiti, timer e condividi (📤 il PC pubblica da solo su YouTube, Instagram o TikTok, vedi sotto). Scarica il file dalle [release](https://github.com/ALEXLIONBIT/swipereel/releases):
 
 - **Windows:** `SwipeReel-windows-x64.exe`, doppio clic. Non è firmato: se Windows lo blocca, «Ulteriori informazioni» → «Esegui comunque».
 - **Linux:** `SwipeReel-linux-x64.tar.gz`, estrai ed esegui `./swipereel/install-linux.sh`.
@@ -60,6 +60,20 @@ Il programma trova il PC con SwipeReel sulla rete (o usa `SwipeReel indirizzo:po
 | ComfyUI + LTX 2.5 con gli script `long_video.py` / `ltx_gen.py` | **non inclusi in questo repository**: percorso con `LTX_TOOLS` (default `~/ltx-tools`) e Python di ComfyUI con `COMFY_PY` (default `~/comfyui-venv/bin/python`) |
 | ffmpeg, Python 3.10+ | `yt-dlp` facoltativo (link TikTok nelle proposte) |
 | Android 11+ | per l'app; per compilarla servono Android SDK e JDK 17/21 |
+
+## Accessi e pubblicazione automatica
+
+Con 🔑 **Accessi** (client PC e app) entri una volta in TikTok, YouTube e Instagram dentro un Chrome che gira sul PC su uno schermo virtuale. Da lì in poi, in 📤 **Condividi**, un clic su un social mette il video in coda e il PC lo pubblica **visibile a tutti**, con l'etichetta «creato con l'IA» dove il sito la offre e `#AI` nel testo.
+
+```bash
+./install-social.sh        # servizio a parte sulla porta 8789 (servono Google Chrome e Xvfb)
+```
+
+- La password la scrivi tu nella finestra del sito: SwipeReel non la salva. Resta la sessione, in `data/browser` (fuori da git). Trattala come una password.
+- La pagina si apre solo dal PC stesso o via Tailscale, mai dalla rete locale in chiaro.
+- CAPTCHA, verifiche e pagine cambiate non vengono aggirati: la pubblicazione si ferma con ✋ e la finisci tu da «Apri la finestra».
+- I siti possono limitare gli account che pubblicano con strumenti automatici: usalo con moderazione.
+- Prova senza pubblicare: `SOCIAL_DRY_RUN=1 ./run-social.sh`.
 
 ## Installazione
 
@@ -82,7 +96,7 @@ COMFY_PY=/percorso/comfyui-venv/bin/python
 
 ## Collegare il telefono
 
-1. Installa `SwipeReel.apk` sul telefono: scaricalo dalla pagina **Releases** del repository (serve accedere a GitHub, il repo è privato) oppure compilalo con `./install.sh --apk`. Da PC: `adb install -r SwipeReel.apk`.
+1. Installa `SwipeReel.apk` sul telefono: scaricalo dalla pagina **Releases** del repository oppure compilalo con `./install.sh --apk`. Da PC: `adb install -r SwipeReel.apk`.
 2. Apri `http://localhost:8787` sul PC: lì vedi indirizzo, codice e QR.
 3. Nell'app scegli il tuo PC tra i server trovati sulla rete (oppure inserisci indirizzo e codice a mano, o scansiona il QR con la fotocamera: si apre l'app già collegata).
 4. Carica almeno una tua foto frontale nel pannello e accendi l'**Agente**.

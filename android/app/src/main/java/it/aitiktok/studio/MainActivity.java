@@ -75,7 +75,7 @@ public class MainActivity extends Activity {
     static volatile boolean foreground;     // l'app e' aperta davanti a te: niente squilli
     static final int DIALOG = android.R.style.Theme_DeviceDefault_Dialog_Alert;
 
-    static class Item { int id; String title = "", desc = "", kind = "", sourceUrl = "", comment = "", commentStatus = "", platform = ""; File file; boolean downloading, ready, trend, photo; }
+    static class Item { int id, hq; String title = "", desc = "", kind = "", sourceUrl = "", comment = "", commentStatus = "", platform = ""; File file; boolean downloading, ready, trend, photo; }
 
     /** VideoView che non stira mai il filmato: rispetta il rapporto larghezza/altezza del video, centrandolo. */
     static class FitVideoView extends VideoView {
@@ -418,7 +418,7 @@ public class MainActivity extends Activity {
         LinearLayout btnRow = hbox();
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
         btnRow.setPadding(0, dp(4), 0, dp(4));
-        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️"), bCopy = iconBtn("📋"), bShare = iconBtn("📤");
+        TextView bThink = iconBtn("🧠"), bRep = iconBtn("🚩"), bProp = iconBtn("💡"), bLiked = iconBtn("❤️"), bSet = iconBtn("⚙️"), bCopy = iconBtn("📋"), bShare = iconBtn("📤"), bAcc = iconBtn("🔑");
         bThink.setOnClickListener(v -> showThinking());
         bRep.setOnClickListener(v -> showReport());
         bProp.setOnClickListener(v -> showProposal(0, ""));
@@ -437,6 +437,8 @@ public class MainActivity extends Activity {
         btnRow.addView(bSet);
         btnRow.addView(bCopy);
         btnRow.addView(bShare);
+        bAcc.setOnClickListener(v -> showAccounts());
+        btnRow.addView(bAcc);
         btnScroll.addView(btnRow);
         bar.addView(btnScroll, new LinearLayout.LayoutParams(0, -2, 1f));
         col.addView(bar);
@@ -592,6 +594,7 @@ public class MainActivity extends Activity {
                 it.title = o.optString("title");
                 it.desc = o.optString("description");
                 it.photo = "photo".equals(o.optString("kind"));
+                it.hq = o.optInt("hq");
                 it.sourceUrl = o.optString("source_url", "");
                 it.comment = o.optString("comment", "");
                 it.commentStatus = o.optString("comment_status", "");
@@ -634,11 +637,7 @@ public class MainActivity extends Activity {
             if (n++ >= 3) break;
             if (it.trend || it.ready || it.downloading) continue;
             it.downloading = true;
-            Api.async(() -> {
-                File f = new File(getCacheDir(), "v" + it.id + (it.photo ? ".png" : ".mp4"));
-                Api.download("/api/video/" + it.id, f);
-                return f;
-            }, (f, e) -> {
+            Api.async(() -> Api.video(getCacheDir(), it.id, it.hq, it.photo), (f, e) -> {
                 it.downloading = false;
                 if (e == null) { it.file = f; it.ready = true; }
                 showTop();
@@ -1169,24 +1168,82 @@ public class MainActivity extends Activity {
         box.setPadding(dp(22), dp(16), dp(22), dp(16));
         box.addView(text("Condividi «" + t.title + "»", 18, Color.WHITE, true));
         
-        TextView yt = button("📺 YouTube Shorts", ACC);
-        yt.setOnClickListener(v -> shareToPlatform(t, "youtube", "com.google.android.youtube"));
-        box.addView(yt);
-        
-        TextView ig = button("📷 Instagram Reels", ACC);
-        ig.setOnClickListener(v -> shareToPlatform(t, "instagram", "com.instagram.android"));
-        box.addView(ig);
-        
-        TextView tt = button("🎵 TikTok", ACC);
-        tt.setOnClickListener(v -> shareToPlatform(t, "tiktok", "com.zhiliaoapp.musically"));
-        box.addView(tt);
-        
+        TextView note = text("Un tocco e il PC lo pubblica da solo, visibile a tutti, con l'etichetta «creato con l'IA».", 13, MUT, false);
+        box.addView(note);
+        final android.widget.CheckBox hd = new android.widget.CheckBox(this), kids = new android.widget.CheckBox(this);
+        hd.setText("Aspetta l'HD"); hd.setTextColor(Color.WHITE); hd.setChecked(true);
+        kids.setText("Video creato per bambini (YouTube)"); kids.setTextColor(Color.WHITE);
+        if (t.hq != 1) box.addView(hd);
+        box.addView(kids);
+
+        String[][] sites = {{"📺 YouTube Shorts", "youtube"}, {"📷 Instagram Reels", "instagram"}, {"🎵 TikTok", "tiktok"}};
+        for (String[] s : sites) {
+            TextView b = button(s[0], ACC);
+            b.setOnClickListener(v -> publish(t, s[1], hd.isChecked(), kids.isChecked(), false, b, note));
+            box.addView(b);
+        }
+        TextView acc = button("🔑 Accessi", LINE);
+        acc.setOnClickListener(v -> showAccounts());
+        box.addView(acc);
+
         TextView generic = button("📤 Altro (sistema)", LINE);
         generic.setOnClickListener(v -> shareToPlatform(t, "generic", null));
         box.addView(generic);
         
-        new AlertDialog.Builder(this, DIALOG).setTitle("Condividi video").setView(box)
-                .setNegativeButton("Annulla", null).show();
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(box);
+        new AlertDialog.Builder(this, DIALOG).setTitle("Condividi video").setView(scroll)
+                .setNegativeButton("Chiudi", null).show();
+    }
+
+    /** Mette il video in coda sul PC, che lo pubblica con il browser virtuale. */
+    void publish(Item t, String site, boolean hd, boolean kids, boolean again, TextView btn, TextView note) {
+        btn.setEnabled(false);
+        Api.async(() -> Api.social("/api/publish", new JSONObject().put("id", t.id).put("platform", site)
+                .put("hd", hd).put("kids", kids).put("again", again).toString()), (r, e) -> {
+            btn.setEnabled(true);
+            if (e == null) { note.setText("In coda ✓ Ci pensa il PC: a che punto è lo vedi in 🔑 Accessi."); return; }
+            String why = String.valueOf(e.getMessage());
+            if (!again && why.startsWith("Già pubblicato")) {
+                new AlertDialog.Builder(this, DIALOG).setMessage(why + " Pubblicarlo un'altra volta?")
+                        .setPositiveButton("Pubblica", (d, w) -> publish(t, site, hd, kids, true, btn, note))
+                        .setNegativeButton("Annulla", null).show();
+                return;
+            }
+            note.setText("⚠️ " + why);
+        });
+    }
+
+    /** Pagina Accessi del PC: login a TikTok, YouTube, Instagram e stato delle pubblicazioni. */
+    void showAccounts() {
+        toast("Apro gli accessi...");
+        Api.async(() -> { Api.social("/api/accounts", null); return Api.socialBase(); }, (base, e) -> {
+            if (e != null) { toast(e.getMessage()); return; }
+            final android.webkit.WebView web = new android.webkit.WebView(this);
+            web.getSettings().setJavaScriptEnabled(true);
+            web.setBackgroundColor(0xFF181B22);
+            web.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v, android.webkit.WebResourceRequest r) {
+                    if (r.getUrl().toString().startsWith(base + "/")) return false;
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl())); } catch (Exception x) { toast("Nessun browser"); }
+                    return true;                                    // i link ai video si aprono fuori
+                }
+            });
+            web.setWebChromeClient(new android.webkit.WebChromeClient());       // serve per le conferme (confirm)
+            android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar);
+            LinearLayout col = vbox();
+            col.setFitsSystemWindows(true);
+            col.setBackgroundColor(0xFF181B22);
+            TextView close = button("✕ Chiudi accessi", LINE);
+            close.setOnClickListener(v -> d.dismiss());
+            col.addView(close);
+            col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
+            d.setContentView(col);
+            d.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            d.setOnDismissListener(x -> web.destroy());
+            d.show();
+            web.loadUrl(base + "/accessi#t=" + Uri.encode(Api.token));
+        });
     }
 
     /** Condivide in HD con titolo e descrizione: l'HD (e il video fatto da una foto) li prepara il PC. */

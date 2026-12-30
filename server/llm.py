@@ -1,7 +1,9 @@
 """Modelli presenti sul PC (Ollama e file .gguf per llama.cpp) e chiamata al modello scelto dal pannello."""
-import glob, json, os, re, shutil, socket, struct, subprocess, tempfile, time, urllib.request
+import glob, json, os, re, shutil, socket, struct, subprocess, tempfile, time, urllib.error, urllib.request
 
 PREFIX = "llamacpp:"
+MAGNITUDE = "magnitude:"
+MAGNITUDE_EXE = os.path.expanduser("~/.magnitude/bin/magnitude")
 REASONING_ROOM = 10000       # token in piu' per i modelli che ragionano prima di rispondere
 SKIP_DIRS = {"blobs", "node_modules", "__pycache__", "$RECYCLE.BIN", "System Volume Information"}
 _cache = {"at": 0.0, "key": None, "found": []}
@@ -117,12 +119,73 @@ def ollama_models(cfg):
 
 def list_models(cfg):
     llamacpp = scan_gguf(cfg) if shutil.which(cfg.get("llama_server") or "llama-server") else []
-    return ollama_models(cfg) + llamacpp
+    return ollama_models(cfg) + llamacpp + magnitude_models(cfg)
+
+
+def _magnitude_url(cfg):
+    return cfg.get("magnitude_url", "http://127.0.0.1:10100") + "/inference/v1"
+
+
+def magnitude_models(cfg):
+    try:
+        with urllib.request.urlopen(_magnitude_url(cfg) + "/models", timeout=10) as r:
+            data = json.loads(r.read()).get("data", [])
+    except (OSError, ValueError):
+        return []
+    return [{"id": MAGNITUDE + m["id"], "name": m["id"].split("/")[-1].removesuffix(".gguf") + " (Magnitude)",
+             "backend": "magnitude", "size_gb": 0, "vision": False} for m in data]
+
+
+def _magnitude(cfg, model, messages, temperature, num_predict, fmt):
+    """Chiede a `magnitude serve` e poi scarica il modello: la VRAM deve tornare libera per il video."""
+    try:                                            # ComfyUI acceso tiene ancora i modelli in VRAM
+        _free_comfy()
+    except OSError:
+        pass
+    body = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": num_predict,
+            "reasoning_effort": "none"}
+    if fmt == "json":
+        body["response_format"] = {"type": "json_object"}
+    elif fmt:
+        body["response_format"] = {"type": "json_schema", "json_schema": {"name": "risposta", "schema": fmt}}
+    url = _magnitude_url(cfg) + "/chat/completions"
+    try:
+        try:
+            out = _post(url, body, 1500)
+        except urllib.error.HTTPError as e:
+            if not _stop_idle_comfy():
+                raise RuntimeError(f"Magnitude: {e.read().decode('utf-8', 'replace')[:300]}") from e
+            out = _post(url, body, 1500)
+        return out["choices"][0]["message"].get("content") or ""
+    finally:
+        subprocess.run([MAGNITUDE_EXE, "models", "stop", model], capture_output=True, timeout=120)
+
+
+def _free_comfy():
+    req = urllib.request.Request("http://127.0.0.1:8188/free", b'{"unload_models":true,"free_memory":true}',
+                                 {"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=10).read()
+
+
+def _stop_idle_comfy():
+    """Se ComfyUI e' acceso ma senza lavori in coda lo spengo (long_video.py lo riaccende quando serve)."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=10) as r:
+            queue = json.loads(r.read())
+    except (OSError, ValueError):
+        return False
+    if queue.get("queue_running") or queue.get("queue_pending"):
+        return False
+    subprocess.run(["systemctl", "--user", "stop", "comfyui.service"], capture_output=True, timeout=120)
+    time.sleep(3)
+    return True
 
 
 # --- chiamata ---------------------------------------------------------------------------------------------
 def chat(cfg, messages, temperature=1.0, num_predict=900, fmt=None):
-    if cfg["model"].startswith(PREFIX):
+    if cfg["model"].startswith(MAGNITUDE):
+        out = _magnitude(cfg, cfg["model"][len(MAGNITUDE):], messages, temperature, num_predict + 1000, fmt)
+    elif cfg["model"].startswith(PREFIX):
         out = _llamacpp(cfg, cfg["model"][len(PREFIX):], messages, temperature, num_predict + REASONING_ROOM, fmt)
     else:
         out = _ollama(cfg, messages, temperature, num_predict, fmt)
