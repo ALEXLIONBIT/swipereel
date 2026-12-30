@@ -197,7 +197,7 @@ class Browser:
 
     async def _cast(self):
         await self.page.bring_to_front()
-        await self.cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 65, "maxWidth": W, "maxHeight": H})
+        await self.cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 65, "maxWidth": W, "maxHeight": max(H, 1200)})
 
     async def _frame(self, cdp, e):
         if cdp is self.cdp:
@@ -922,12 +922,18 @@ async def tiktok_open(request: Request):
     """Apre «Per te» nel browser virtuale. L'audio esce dalle casse del PC solo se stai guardando dal PC stesso."""
     busy()
     local = ipaddress.ip_address(request.client.host).is_loopback
+    ratio = float((await request.json()).get("ratio") or 0) if await request.body() else 0       # altezza/larghezza dello schermo
     try:
         await br.start(sound=local)
         if not await br.logged("tiktok"):
             raise HTTPException(409, "Prima fai l’accesso a TikTok da 🔑 Accessi.")
         page = next((p for p in br.ctx.pages if re.match(r"https://www\.tiktok\.com/(?!tiktokstudio)", p.url)), None) or br.ctx.pages[0]
         await br.focus(page)
+        if ratio > 1.2:                                  # dal telefono: pagina stretta e alta (sotto i 560 punti TikTok non scorre)
+            await br.cdp.send("Emulation.setDeviceMetricsOverride",
+                              {"width": 560, "height": int(560 * min(ratio, 2.2)), "deviceScaleFactor": 1, "mobile": False})
+        else:
+            await br.cdp.send("Emulation.clearDeviceMetricsOverride")
         await page.goto("https://www.tiktok.com/foryou", wait_until="commit", timeout=45000)
     except (PlaywrightError, RuntimeError) as e:
         raise HTTPException(502, f"TikTok non si apre: {str(e).splitlines()[0][:150]}")

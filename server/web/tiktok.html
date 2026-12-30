@@ -9,6 +9,7 @@ button{background:var(--line);color:var(--tx);border:0;border-radius:10px;paddin
 #bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px}#copy{background:var(--acc);color:#fff;font-weight:700;font-size:17px;padding:11px 22px}
 #msg{flex:1;min-width:160px;font-size:13px;color:var(--mut)}#view{flex:1;min-height:0;display:flex;justify-content:center}
 #box{height:100%;overflow:auto}#scr{display:block;max-width:100%;max-height:100%;touch-action:none;outline:none;border-radius:10px;background:#000}#scr.big{max-width:none;width:1100px;touch-action:pan-x pan-y}
+@media(max-width:700px){#copy{flex:1;order:-1}#msg{flex-basis:100%;order:9;min-height:20px}#zoom{display:none}}
 </style></head><body>
 <div id="bar"><button id="copy" disabled>📋 Copia questo video</button><button data-key="ArrowUp" title="Precedente">▲</button><button data-key="ArrowDown" title="Prossimo">▼</button>
  <button data-k="back" title="Indietro">←</button><button id="zoom" title="Ingrandisci">🔍</button><span id="msg">Apro TikTok…</span></div>
@@ -18,8 +19,8 @@ const $=id=>document.getElementById(id);
 const TOK=new URLSearchParams(location.hash.slice(1)).get('t')||'';
 history.replaceState(null,'','/tiktok');
 function fail(m){$('msg').textContent=m?'⚠️ '+m:''}
-async function api(path,post){
- const r=await fetch('/api'+path,{method:post?'POST':'GET',headers:TOK?{'X-Token':TOK}:{}});
+async function api(path,post,body){
+ const r=await fetch('/api'+path,{method:post?'POST':'GET',headers:TOK?{'X-Token':TOK}:{},body:body&&JSON.stringify(body)});
  const j=await r.json().catch(()=>({}));
  if(!r.ok)throw new Error(j.detail||'Errore '+r.status);
  return j;
@@ -49,7 +50,9 @@ scr.onpointerdown=e=>{
 };
 scr.onpointerup=e=>{
  if(e.pointerType==='touch'){
-  if(finger&&Math.hypot(e.clientX-finger.x0,e.clientY-finger.y0)<10){send({k:'down',...at(e)});send({k:'up',...at(e)})}
+  const up=finger?finger.y0-e.clientY:0;
+  if(Math.abs(up)>45&&Math.abs(up)>Math.abs(e.clientX-finger.x0))send({k:'key',t:up>0?'ArrowDown':'ArrowUp'});      // uno strisciamento = un video
+  else if(finger&&Math.hypot(e.clientX-finger.x0,e.clientY-finger.y0)<10){send({k:'down',...at(e)});send({k:'up',...at(e)})}
   finger=null;return;
  }
  send({k:'up',...at(e)});
@@ -59,7 +62,6 @@ scr.onpointermove=e=>{
  if(Date.now()-moved<=40)return;
  moved=Date.now();
  if(e.pointerType!=='touch')return send({k:'move',...at(e)});
- if(finger&&!scr.classList.contains('big')&&Math.abs(e.clientY-finger.y)>4){send({k:'wheel',dy:(finger.y-e.clientY)*3,...at(e)});finger.y=e.clientY}
 };
 $('zoom').onclick=()=>scr.classList.toggle('big');
 scr.addEventListener('wheel',e=>{e.preventDefault();send({k:'wheel',dy:e.deltaY,...at(e)})},{passive:false});
@@ -82,5 +84,6 @@ async function follow(id){
  const c=(await api('/copies').catch(()=>[])).find(c=>c.id===id);
  if(c&&c.state==='done')$('msg').textContent='✓ '+c.detail;else if(c&&c.state==='error')fail(c.detail);else setTimeout(()=>follow(id),5000);
 }
-api('/tiktok/open',true).then(r=>{show('TikTok');$('copy').disabled=false;$('msg').textContent=r.sound?'Scorri con la rotella o le frecce. L’audio esce dalle casse del PC.':'Scorri con la rotella, le frecce o il dito. Da qui l’audio non si sente.'},e=>fail(e.message));
+const area=innerHeight-$('bar').offsetHeight-8;
+api('/tiktok/open',true,{ratio:innerWidth<700?area/innerWidth:0}).then(r=>{show('TikTok');$('copy').disabled=false;$('msg').textContent=r.sound?'Scorri con la rotella o le frecce. L’audio esce dalle casse del PC.':'Scorri con il dito o le frecce. Da qui l’audio non si sente.'},e=>fail(e.message));
 </script></body></html>
