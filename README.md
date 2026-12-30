@@ -81,8 +81,8 @@ Con 🔑 **Accessi** (client PC e app) entri una volta in TikTok, YouTube e Inst
 
 📋 apre TikTok: scorri normalmente e premi **Copia questo video**. Il PC lo scarica (se si può), lo guarda e lascia all'agente una proposta: stessa scena e stesse azioni, con il cane protagonista. Quando è pronto compare in home.
 
-- **Web**: TikTok gira nel browser virtuale, con l'accesso fatto da 🔑. L'audio esce dalle casse del PC, solo se sei su quel PC.
-- **Telefono**: scegli da dove copiare: l'app TikTok (Condividi → SwipeReel), il TikTok del PC (già collegato, senza audio) oppure l'accesso dentro SwipeReel. Google non permette il suo accesso dentro le app. Per cambiare: tieni premuto 📋.
+- **Web e telefono**: TikTok gira nel browser virtuale del PC, con l'accesso fatto da 🔑. Immagini e audio arrivano in diretta dove stai guardando (servono `pactl` e `parec`).
+- **App TikTok**: tieni premuto 📋 sul telefono per usare quella vera, poi Condividi → SwipeReel.
 - Per copiare un file: ⚙️ Impostazioni → 📋 Copia un video.
 
 ## Installazione

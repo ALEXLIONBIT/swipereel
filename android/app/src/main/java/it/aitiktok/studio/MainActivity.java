@@ -1368,6 +1368,7 @@ public class MainActivity extends Activity {
             final android.webkit.WebView web = new android.webkit.WebView(this);
             web.getSettings().setJavaScriptEnabled(true);
             web.setBackgroundColor(0xFF181B22);
+            web.getSettings().setMediaPlaybackRequiresUserGesture(false);        // l'audio di TikTok parte da solo
             web.setWebViewClient(new android.webkit.WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v, android.webkit.WebResourceRequest r) {
                     if (r.getUrl().toString().startsWith(base + "/")) return false;
@@ -1717,29 +1718,17 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------------ copia da TikTok
-    /** Scarica sul PC il video TikTok (numero o link) e lo mette in coda per la copia. */
-    void copyTikTok(String key, String value) {
-        toast("Copio questo video…");
-        Api.async(() -> Api.social("/api/copy", new JSONObject().put(key, value).toString(), null, 120000), (r, e) ->
-                toast(e == null ? "Copiato ✓ Quando è pronto lo trovi in home" : "⚠️ " + e.getMessage()));
-    }
-
-    /** 📋: TikTok dentro l'app se ci sei gia' entrato, altrimenti come hai scelto (Google vieta il suo accesso dentro le app). */
+    /** 📋: il TikTok del PC (gia' collegato, con audio e tasto Copia) oppure l'app TikTok, se l'hai scelta. */
     void copyFromTikTok() {
-        String cookies = android.webkit.CookieManager.getInstance().getCookie("https://www.tiktok.com");
-        String how = prefs.getString("tiktok", "");
-        if (cookies != null && cookies.contains("sessionid=")) showTikTok();
-        else if ("app".equals(how)) openTikTokApp();
-        else if ("pc".equals(how)) showPcPage("/tiktok", "✕ Chiudi TikTok");
-        else chooseTikTok();
+        if ("app".equals(prefs.getString("tiktok", ""))) openTikTokApp();
+        else showPcPage("/tiktok", "✕ Chiudi TikTok");
     }
 
     void chooseTikTok() {
-        String[] opts = {"🎵 App TikTok (consigliato)\nScorri lì, poi Condividi → SwipeReel", "🖥️ TikTok del PC\nSei già dentro, ma senza audio",
-                "🔐 Entra qui\nCon telefono, email o nome utente: con Google non si può"};
+        String[] opts = {"🖥️ TikTok del PC\nQui dentro, con il tasto Copia", "🎵 App TikTok\nScorri lì, poi Condividi → SwipeReel"};
         new AlertDialog.Builder(this, DIALOG).setTitle("📋 Da dove copio?").setItems(opts, (d, w) -> {
-            prefs.edit().putString("tiktok", w == 0 ? "app" : w == 1 ? "pc" : "").apply();
-            if (w == 2) showTikTok(); else copyFromTikTok();
+            prefs.edit().putString("tiktok", w == 0 ? "pc" : "app").apply();
+            copyFromTikTok();
         }).show();
     }
 
@@ -1753,73 +1742,6 @@ public class MainActivity extends Activity {
         }
         prefs.edit().remove("tiktok").apply();
         toast("L'app TikTok non è installata: scegli un altro modo");
-    }
-
-    /** TikTok dentro l'app, da scorrere normalmente, con il tasto Copia in basso. */
-    void showTikTok() {
-        final android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar);
-        final android.webkit.WebView web = new android.webkit.WebView(this);
-        android.webkit.WebSettings ws = web.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setMediaPlaybackRequiresUserGesture(false);
-        ws.setUseWideViewPort(true);
-        ws.setLoadWithOverviewMode(true);
-        // la versione telefono si blocca dopo un video per farti aprire l'app: uso quella da PC, stretta
-        String chrome = ws.getUserAgentString().replaceAll(".*Chrome/([0-9]+).*", "$1");
-        ws.setUserAgentString("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chrome + ".0.0.0 Safari/537.36");
-        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
-        web.setBackgroundColor(Color.BLACK);
-        final String narrow = "(()=>{const w='width=560';const f=()=>{let m=document.querySelector('meta[name=viewport]');"
-                + "if(!m){if(!document.head)return;m=document.createElement('meta');m.name='viewport';document.head.append(m)}if(m.content!==w)m.content=w};"
-                + "f();if(!window.__sr){window.__sr=setInterval(f,700)}})()";
-        web.setWebViewClient(new android.webkit.WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v, android.webkit.WebResourceRequest r) {
-                if ("accounts.google.com".equals(r.getUrl().getHost())) {
-                    d.dismiss();
-                    toast("Google non permette di entrare da dentro le app: scegli un altro modo");
-                    chooseTikTok();
-                    return true;
-                }
-                return !"https".equals(r.getUrl().getScheme());        // niente salti all'app TikTok o al negozio
-            }
-            @Override public void onPageCommitVisible(android.webkit.WebView v, String url) { v.evaluateJavascript(narrow, null); }
-            @Override public void onPageFinished(android.webkit.WebView v, String url) { v.evaluateJavascript(narrow, null); }
-        });
-        web.setWebChromeClient(new android.webkit.WebChromeClient());
-        final TextView copy = button("📋 Copia questo video", ACC), close = button("✕", LINE), app = button("Altro modo", LINE);
-        final String[] js = {""};
-        Api.async(() -> new JSONObject(Api.social("/api/tiktok/current.js", null)).optString("js"), (r, e) -> { if (e == null) js[0] = r; else toast(e.getMessage()); });
-        copy.setOnClickListener(v -> web.evaluateJavascript(js[0].isEmpty() ? "''" : js[0], id -> {
-            String n = String.valueOf(id).replaceAll("[^0-9]", "");
-            if (n.length() < 15) toast("Qui non c'è un video da copiare (le LIVE e le foto non si possono)");
-            else copyTikTok("id", n);
-        }));
-        close.setOnClickListener(v -> d.dismiss());
-        app.setOnClickListener(v -> { d.dismiss(); chooseTikTok(); });
-        LinearLayout bar = hbox();
-        bar.setPadding(dp(4), 0, dp(4), dp(4));
-        bar.addView(close, new LinearLayout.LayoutParams(dp(48), -2));
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2, 1f);
-        cp.setMargins(dp(6), 0, dp(6), 0);
-        bar.addView(copy, cp);
-        bar.addView(app, new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout col = vbox();
-        col.setFitsSystemWindows(true);
-        col.setBackgroundColor(Color.BLACK);
-        col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
-        col.addView(bar);
-        d.setContentView(col);
-        d.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        d.setOnKeyListener((x, code, ev) -> {
-            if (code != android.view.KeyEvent.KEYCODE_BACK || ev.getAction() != android.view.KeyEvent.ACTION_UP || !web.canGoBack()) return false;
-            web.goBack();
-            return true;
-        });
-        d.setOnDismissListener(x -> web.destroy());
-        if (video != null) video.pause();
-        d.show();
-        web.loadUrl("https://www.tiktok.com/foryou");
     }
 
     // ------------------------------------------------------------------ preferiti, galleria, impostazioni

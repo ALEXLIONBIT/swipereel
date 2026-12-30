@@ -1,4 +1,4 @@
-// Numero del video TikTok che si sta guardando (al centro dello schermo). Lo usano il server e l'app Android.
+// Numero del video TikTok che si sta guardando (al centro dello schermo). Lo usa server/social.py.
 (()=>{
  const u=location.pathname.match(/\/(?:video|photo)\/(\d{15,})/);
  const mid=innerHeight/2;

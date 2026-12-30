@@ -106,6 +106,62 @@ class Jobs:
         return {r["platform"]: bool(r["ok"]) for r in self.db.execute("SELECT * FROM logins")}
 
 
+# --- audio del browser virtuale -------------------------------------------------------------------------------
+SINK, RATE = "swipereel", 32000
+
+
+def pactl(*args):
+    return subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+
+
+def audio_sink():
+    """Uscita audio finta solo per il browser virtuale: le casse del PC restano libere."""
+    if re.search(rf"\t{SINK}\t", pactl("list", "short", "sinks")):
+        return
+    before = pactl("get-default-sink")
+    pactl("load-module", "module-null-sink", f"sink_name={SINK}",
+          "sink_properties=device.description=SwipeReel priority.session=1 priority.driver=1")
+    for _ in range(8):                                  # il desktop sceglie da solo ogni uscita nuova: rimetto quella di prima
+        time.sleep(0.25)
+        if before != SINK and pactl("get-default-sink") == SINK:
+            pactl("set-default-sink", before)
+
+
+class Audio:
+    """Un solo parec per tutti gli ascoltatori: 16 bit stereo, circa 1 Mbit/s."""
+
+    def __init__(self):
+        self.listeners, self.task = set(), None
+
+    def add(self, ws):
+        q = asyncio.Queue(25)                           # un secondo: se la rete resta indietro si salta, non si accumula ritardo
+        self.listeners.add(q)
+        if not self.task or self.task.done():
+            self.task = asyncio.create_task(self._run())
+        return q
+
+    async def _run(self):
+        await asyncio.to_thread(audio_sink)
+        p = await asyncio.create_subprocess_exec("parec", "-d", f"{SINK}.monitor", "--format=s16le", f"--rate={RATE}", "--channels=2",
+                                                 "--latency-msec=40", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            while self.listeners:
+                data = await p.stdout.readexactly(RATE * 4 // 25)
+                for q in self.listeners:
+                    if q.full():
+                        q.get_nowait()
+                    q.put_nowait(data)
+        except asyncio.IncompleteReadError:
+            pass
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                p.terminate()
+            await p.wait()
+
+
+audio = Audio()
+
+
 # --- browser virtuale -------------------------------------------------------------------------------------
 class Browser:
     """Chrome normale su uno schermo virtuale (Xvfb): non compare sul desktop e non usa la scheda video."""
@@ -124,7 +180,7 @@ class Browser:
         return bool(self.browser and self.browser.is_connected() and self.chrome and self.chrome.poll() is None)
 
     async def start(self, sound=None):
-        """sound=True: l'audio esce dalle casse del PC (per guardare TikTok); None = va bene com'è."""
+        """sound=True: l'audio va nell'uscita virtuale, da cui /audio lo manda a chi guarda; None = va bene com'è."""
         async with self.lock:
             self.last = time.time()
             if self.alive and sound in (None, self.sound):
@@ -150,9 +206,12 @@ class Browser:
                 await self._stop()
                 raise RuntimeError("Google Chrome non è installato")
             env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
+            if self.sound:
+                await asyncio.to_thread(audio_sink)
+                env["PULSE_SINK"] = SINK
             self.chrome = subprocess.Popen(
                 [exe, f"--user-data-dir={PROFILE}", f"--remote-debugging-port={port}", "--ozone-platform=x11", "--no-first-run",
-                 "--no-default-browser-check", "--password-store=basic", "--disable-gpu", "--lang=it", *([] if self.sound else ["--mute-audio"]),
+                 "--no-default-browser-check", "--password-store=basic", "--disable-gpu", "--lang=it", *(["--autoplay-policy=no-user-gesture-required"] if self.sound else ["--mute-audio"]),
                  "--hide-crash-restore-bubble", "--window-position=0,0", f"--window-size={W},{H}", "about:blank"],
                 env={**env, "DISPLAY": f":{display}", "LANGUAGE": "it"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.pw = await async_playwright().start()
@@ -919,12 +978,11 @@ def tiktok_page():
 
 @app.post("/api/tiktok/open")
 async def tiktok_open(request: Request):
-    """Apre «Per te» nel browser virtuale. L'audio esce dalle casse del PC solo se stai guardando dal PC stesso."""
+    """Apre «Per te» nel browser virtuale; l'audio si ascolta da /audio."""
     busy()
-    local = ipaddress.ip_address(request.client.host).is_loopback
     ratio = float((await request.json()).get("ratio") or 0) if await request.body() else 0       # altezza/larghezza dello schermo
     try:
-        await br.start(sound=local)
+        await br.start(sound=True)
         if not await br.logged("tiktok"):
             raise HTTPException(409, "Prima fai l’accesso a TikTok da 🔑 Accessi.")
         page = next((p for p in br.ctx.pages if re.match(r"https://www\.tiktok\.com/(?!tiktokstudio)", p.url)), None) or br.ctx.pages[0]
@@ -937,7 +995,7 @@ async def tiktok_open(request: Request):
         await page.goto("https://www.tiktok.com/foryou", wait_until="commit", timeout=45000)
     except (PlaywrightError, RuntimeError) as e:
         raise HTTPException(502, f"TikTok non si apre: {str(e).splitlines()[0][:150]}")
-    return {"sound": local}
+    return {"ok": True}
 
 
 @app.post("/api/tiktok/copy")
@@ -946,11 +1004,6 @@ async def tiktok_copy():
     if not br.alive or not re.match(r"https://www\.tiktok\.com/", br.page.url):
         raise HTTPException(409, "Apri prima TikTok.")
     return add_copy(*await download_tiktok(tiktok_url({"id": await br.page.evaluate(CURRENT_JS)})))
-
-
-@app.get("/api/tiktok/current.js")
-def tiktok_js():
-    return JSONResponse({"js": CURRENT_JS})
 
 
 @app.post("/api/copy")
@@ -1101,6 +1154,26 @@ async def cancel(jid: int):
         raise HTTPException(409, "Non si può più annullare.")
     jobs.set(jid, state="cancelled", detail="Annullato")
     return {"ok": True}
+
+
+@app.websocket("/audio")
+async def audio_live(ws: WebSocket):
+    """Quello che si sente nel browser virtuale, in diretta."""
+    await ws.accept()
+    q = None
+    try:
+        hello = await asyncio.wait_for(ws.receive_json(), 10)
+        why = allowed(ws, str(hello.get("t") or ""))
+        if why:
+            await ws.close(4403, why[:60])
+            return
+        q = audio.add(ws)
+        while True:
+            await asyncio.wait_for(ws.send_bytes(await asyncio.wait_for(q.get(), 15)), 10)
+    except (WebSocketDisconnect, asyncio.TimeoutError, ValueError, AttributeError, RuntimeError):
+        pass
+    finally:
+        audio.listeners.discard(q)
 
 
 @app.websocket("/live")

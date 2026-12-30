@@ -9,10 +9,10 @@ button{background:var(--line);color:var(--tx);border:0;border-radius:10px;paddin
 #bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px}#copy{background:var(--acc);color:#fff;font-weight:700;font-size:17px;padding:11px 22px}
 #msg{flex:1;min-width:160px;font-size:13px;color:var(--mut)}#view{flex:1;min-height:0;display:flex;justify-content:center}
 #box{height:100%;overflow:auto}#scr{display:block;max-width:100%;max-height:100%;touch-action:none;outline:none;border-radius:10px;background:#000}#scr.big{max-width:none;width:1100px;touch-action:pan-x pan-y}
-@media(max-width:700px){#copy{flex:1;order:-1}#msg{flex-basis:100%;order:9;min-height:20px}#zoom{display:none}}
+@media(max-width:700px){#copy{flex:1;order:-1}#msg{flex-basis:100%;order:9;min-height:20px}#zoom,[data-k=back]{display:none}}
 </style></head><body>
 <div id="bar"><button id="copy" disabled>📋 Copia questo video</button><button data-key="ArrowUp" title="Precedente">▲</button><button data-key="ArrowDown" title="Prossimo">▼</button>
- <button data-k="back" title="Indietro">←</button><button id="zoom" title="Ingrandisci">🔍</button><span id="msg">Apro TikTok…</span></div>
+ <button data-k="back" title="Indietro">←</button><button id="snd" title="Audio">🔇</button><button id="zoom" title="Ingrandisci">🔍</button><span id="msg">Apro TikTok…</span></div>
 <div id="view" hidden><div id="box"><img id="scr" tabindex="0" draggable="false" alt="Apro TikTok…"></div></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -84,6 +84,30 @@ async function follow(id){
  const c=(await api('/copies').catch(()=>[])).find(c=>c.id===id);
  if(c&&c.state==='done')$('msg').textContent='✓ '+c.detail;else if(c&&c.state==='error')fail(c.detail);else setTimeout(()=>follow(id),5000);
 }
+// --- audio: arriva a pezzetti dal PC e si mette in fila con un piccolo anticipo --------------------------------
+let ac=null,next=0,heard=false;
+function paintSound(){$('snd').textContent=ac&&ac.state==='running'?'🔊':'🔇'}
+function listen(){
+ ac=ac||new AudioContext({sampleRate:32000,latencyHint:'interactive'});
+ ac.onstatechange=paintSound;ac.resume().catch(()=>{});paintSound();
+ const s=new WebSocket('ws://'+location.host+'/audio');
+ s.binaryType='arraybuffer';
+ s.onopen=()=>s.send(JSON.stringify({t:TOK}));
+ s.onmessage=e=>{
+  if(ac.state!=='running')return;
+  const d=new Int16Array(e.data),n=d.length/2,b=ac.createBuffer(2,n,32000),l=b.getChannelData(0),r=b.getChannelData(1);
+  for(let i=0;i<n;i++){l[i]=d[2*i]/32768;r[i]=d[2*i+1]/32768}
+  const now=ac.currentTime;
+  if(next<now+.02)next=now+.15;                        // rimasto senza dati: riparte con un po' di margine
+  if(next>now+.7)return;                               // troppo in ritardo sulle immagini: salta
+  const a=ac.createBufferSource();a.buffer=b;a.connect(ac.destination);a.start(next);next+=b.duration;heard=true;
+ };
+ s.onclose=e=>{if(e.code!==4403)setTimeout(listen,2000)};
+}
+$('snd').onclick=()=>{if(ac)ac.state==='running'?ac.suspend():ac.resume()};
+let woke=false;                                          // i browser accendono l'audio solo dopo il primo tocco
+addEventListener('pointerdown',e=>{if(!woke&&ac&&e.target!==$('snd')){woke=true;ac.resume()}},true);
+
 const area=innerHeight-$('bar').offsetHeight-8;
-api('/tiktok/open',true,{ratio:innerWidth<700?area/innerWidth:0}).then(r=>{show('TikTok');$('copy').disabled=false;$('msg').textContent=r.sound?'Scorri con la rotella o le frecce. L’audio esce dalle casse del PC.':'Scorri con il dito o le frecce. Da qui l’audio non si sente.'},e=>fail(e.message));
+api('/tiktok/open',true,{ratio:innerWidth<700?area/innerWidth:0}).then(r=>{show('TikTok');listen();$('copy').disabled=false;$('msg').textContent='Scorri con il dito, la rotella o le frecce.'},e=>fail(e.message));
 </script></body></html>
