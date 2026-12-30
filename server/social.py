@@ -7,7 +7,8 @@
 Avvio: ./run-social.sh   (SOCIAL_DRY_RUN=1: compila tutto ma non preme «Pubblica»)
 """
 import asyncio, base64, contextlib, hmac, ipaddress, json, os, re, shutil, socket, sqlite3, subprocess, time
-import urllib.request
+import urllib.parse, urllib.request
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -58,6 +59,8 @@ class Jobs:
         self.db.execute("""CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, updated REAL,
             vid INTEGER, platform TEXT, title TEXT, text TEXT, hd INTEGER, kids INTEGER, state TEXT, detail TEXT, url TEXT)""")
         self.db.execute("CREATE TABLE IF NOT EXISTS logins(platform TEXT PRIMARY KEY, ok INTEGER, checked REAL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS copies(id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, src TEXT, state TEXT, detail TEXT)")
+        self.db.execute("UPDATE copies SET state='wait' WHERE state='look'")      # riavvio mentre guardava il video: ricomincia
         self.db.execute("CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY, v TEXT)")
         # riavvio a metà: potrebbe essere già uscito, quindi non si riprova da soli
         self.db.execute("UPDATE jobs SET state='error', detail=? WHERE state IN('uploading','help')",
@@ -114,16 +117,19 @@ class Browser:
         self.frame = None
         self.size = (W, H)
         self.last = time.time()
+        self.sound = False
 
     @property
     def alive(self):
         return bool(self.browser and self.browser.is_connected() and self.chrome and self.chrome.poll() is None)
 
-    async def start(self):
+    async def start(self, sound=None):
+        """sound=True: l'audio esce dalle casse del PC (per guardare TikTok); None = va bene com'è."""
         async with self.lock:
             self.last = time.time()
-            if self.alive:
+            if self.alive and sound in (None, self.sound):
                 return
+            self.sound = bool(sound)
             await self._stop()
             os.makedirs(PROFILE, mode=0o700, exist_ok=True)
             os.chmod(PROFILE, 0o700)
@@ -146,7 +152,7 @@ class Browser:
             env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
             self.chrome = subprocess.Popen(
                 [exe, f"--user-data-dir={PROFILE}", f"--remote-debugging-port={port}", "--ozone-platform=x11", "--no-first-run",
-                 "--no-default-browser-check", "--password-store=basic", "--disable-gpu", "--mute-audio", "--lang=it",
+                 "--no-default-browser-check", "--password-store=basic", "--disable-gpu", "--lang=it", *([] if self.sound else ["--mute-audio"]),
                  "--hide-crash-restore-bubble", "--window-position=0,0", f"--window-size={W},{H}", "about:blank"],
                 env={**env, "DISPLAY": f":{display}", "LANGUAGE": "it"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.pw = await async_playwright().start()
@@ -329,13 +335,16 @@ async def attach(page, path, timeout=45, where="input[type=file]"):
 
 
 async def fill(page, box, text):
-    await box.click()
-    await page.keyboard.press("Control+a")
-    await page.keyboard.press("Backspace")
-    await page.keyboard.insert_text(text)
-    await asyncio.sleep(0.8)
-    if re.sub(r"\s+", "", text)[:40] not in re.sub(r"\s+", "", await box.inner_text()):
-        raise NeedHelp("Il testo non si è scritto bene: correggilo tu, poi premi il tasto per pubblicare.")
+    want = re.sub(r"\s+", "", text)
+    for _ in range(3):                                  # a volte il sito rimette il suo testo mentre si scrive
+        await box.click()
+        await page.keyboard.press("Control+a")
+        await page.keyboard.press("Backspace")
+        await page.keyboard.insert_text(text)
+        await asyncio.sleep(1.5)
+        if want in re.sub(r"\s+", "", await box.inner_text()):
+            return
+    raise NeedHelp("Il testo non si è scritto bene: correggilo tu, poi premi il tasto per pubblicare.")
 
 
 async def until(check, seconds, step=1.5):
@@ -431,19 +440,21 @@ class YouTubePost:
         if not box:
             raise NeedHelp("YouTube non apre «Crea post»: forse sul tuo canale i Post non sono ancora attivi.")
         await fill(page, box, job["text"][:4900])
-        inputs = f"{me.dialog} input[type=file], ytd-backstage-multi-image-select-renderer input[type=file]"
-        if not await page.locator(inputs).count():
-            await press(page, ["#image-button button", "button[aria-label*='immagin' i]", "button[aria-label*='image' i]"], "Immagine")
-        await attach(page, path, 20, inputs)
+        # il campo del file c'è già ma nascosto: finché non si preme «Immagine» YouTube ignora la foto
+        drop = f"{me.dialog} #dropzone"
+        await press(page, [f"{me.dialog} #image-button button"], "Immagine")
+        if not await first(page, [drop], 10):
+            raise NeedHelp(f"YouTube non apre il riquadro della foto: aggiungila tu. {HANDOFF}")
+        await attach(page, path, 20, f"{drop} input[type=file]")
         say("YouTube riceve la foto…")
 
         async def ready():
-            pic = await first(page, [f"{me.dialog} img[src^='blob:']", f"{me.dialog} img[src^='data:']", "ytd-backstage-multi-image-select-renderer img[src]",
-                                     "ytd-backstage-image-renderer img[src]"], 0)
+            pics = await page.locator(f"{me.dialog} img").evaluate_all(
+                "l=>l.filter(i=>/^(blob:|data:image)/.test(i.src)&&i.naturalWidth>200&&i.getBoundingClientRect().width>60).length")
             b = await first(page, me.submit, 0)
-            return pic and b and await b.is_enabled()
-        if not await until(ready, 120):
-            raise NeedHelp(f"Non vedo la foto nel post. {HANDOFF}")
+            return pics and b and await b.is_enabled()
+        if not await until(ready, 90):
+            raise NeedHelp(f"Non vedo la foto nel Post: aggiungila tu. {HANDOFF}")
         await asyncio.sleep(2)
         return me.submit
 
@@ -454,6 +465,9 @@ class YouTubePost:
         want = re.sub(r"\s+", "", job["text"])[:40]
         for post in (await page.locator("ytd-backstage-post-thread-renderer").all())[:4]:
             if want in re.sub(r"\s+", "", await post.inner_text()):
+                photo = post.locator("ytd-backstage-image-renderer img, ytd-post-multi-image-renderer img")
+                if not await photo.count():
+                    raise RuntimeError("Il Post è uscito senza la foto: cancellalo e riprova.")
                 link = post.locator("a[href*='/post/']").first
                 return "https://www.youtube.com" + await link.get_attribute("href") if await link.count() else "ok"
         return None
@@ -469,12 +483,12 @@ class TikTok:
         box = await first(page, [".public-DraftEditor-content", "[data-e2e=caption_container] [contenteditable=true]", "[contenteditable=true]"], 90)
         if not box:
             raise NeedHelp("TikTok non mostra i dettagli del video: guarda se chiede una verifica.")
-        for _ in range(3):                              # avvisi e guide che coprono la pagina
-            tip = await first(page, named("Ho capito", "Got it", "Non ora", "Not now"), 1)
+        for _ in range(5):                              # avvisi e guide che coprono la pagina
+            tip = await first(page, ["[class*=joyride] button:has-text('Ok')", *named("Ho capito", "Got it", "Non ora", "Not now", "Ok")], 2)
             if not tip:
                 break
             await tip.click()
-        await fill(page, box, " ".join(job["text"].split())[:2000])
+        await fill(page, box, " ".join(job["text"].split())[:2000] + " ")       # lo spazio chiude i suggerimenti degli hashtag
         who = await first(page, ["[data-e2e=video_visibility_container] [role=combobox]", "[data-e2e=video_visibility_container] button",
                                  ".view-auth-container button"], 5)
         if who and not re.search(r"tutti|everyone", await who.inner_text(), re.I):
@@ -488,14 +502,17 @@ class TikTok:
         more = await first(page, [".more-btn", "text=/^\\s*(Mostra altro|Mostra di più|Show more)\\s*$/i"], 3)
         if more:
             await more.click()
-        switch = await first(page, ["[data-e2e=aigc_container] [role=switch]", "[data-e2e=aigc_container] .Switch__content",
-                                    "[data-e2e=aigc_container] button"], 6)
-        if switch:
-            if not await switch.evaluate("e=>[e.getAttribute('aria-checked'),e.dataset.state].some(v=>v==='true'||v==='checked')"):
-                await switch.click()
-                ok = await first(page, named("Attiva", "Turn on"), 2)
-                if ok:
-                    await ok.click()
+        # si preme il disegno dell'interruttore: la casella vera è nascosta sotto
+        switch = await first(page, ["[data-e2e=aigc_container] .Switch__content", "[data-e2e=aigc_container] [role=switch]"], 6)
+        on = "e=>[e.getAttribute('aria-checked'),e.dataset.state].some(v=>v==='true'||v==='checked')"
+        if switch and not await switch.evaluate(on):
+            await switch.click()
+            ok = await first(page, named("Attiva", "Turn on"), 2)
+            if ok:
+                await ok.click()
+            await asyncio.sleep(0.5)
+            if not await switch.evaluate(on):
+                raise NeedHelp("Non riesco ad attivare «Contenuti generati dall’IA»: attivalo tu e pubblica.")
         say("TikTok riceve il video…")
         post = "[data-e2e=post_video_button]"
 
@@ -704,14 +721,130 @@ async def worker():
             await asyncio.sleep(5)
 
 
+# --- copia da TikTok -------------------------------------------------------------------------------------------
+SOURCES = os.path.join(DATA, "sources")
+CURRENT_JS = open(os.path.join(ROOT, "server", "web", "tiktok-current.js"), encoding="utf8").read()
+copy_wake: asyncio.Event = None
+
+
+def tiktok_url(b):
+    """Dal numero del video o da un link condiviso: solo indirizzi di TikTok."""
+    vid = str(b.get("id") or "")
+    if re.fullmatch(r"\d{15,25}", vid):
+        return f"https://www.tiktok.com/@_/video/{vid}"
+    for u in re.findall(r"https://\S+", str(b.get("url") or "")):
+        host = urlsplit(u).hostname or ""
+        if host == "tiktok.com" or host.endswith(".tiktok.com"):
+            return u
+    raise HTTPException(400, "Qui non c’è un video da copiare (le LIVE e le foto non si possono).")
+
+
+async def session_file():
+    """I cookie di TikTok del browser virtuale per yt-dlp: molti video si scaricano solo da collegati. Va cancellato subito."""
+    await br.start()
+    path = os.path.join(PROFILE, f"yt-{time.time_ns()}.txt")
+    with open(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600), "w") as f:
+        f.write("# Netscape HTTP Cookie File\n")
+        for c in await br.ctx.cookies("https://www.tiktok.com"):
+            f.write("\t".join((c["domain"], "TRUE" if c["domain"].startswith(".") else "FALSE", c["path"], "TRUE" if c["secure"] else "FALSE",
+                               str(max(0, int(c["expires"]))), c["name"], c["value"])) + "\n")
+    return path
+
+
+async def download_tiktok(url):
+    """-> (file, musica). Max 3 minuti e 200 MB."""
+    os.makedirs(SOURCES, exist_ok=True)
+    out, jar = os.path.join(SOURCES, f"tt_{time.time_ns()}.mp4"), await session_file()
+    exe = shutil.which("yt-dlp") or os.path.expanduser("~/.local/bin/yt-dlp")
+    try:
+        p = await asyncio.create_subprocess_exec(
+            exe, "--no-warnings", "--no-playlist", "--cookies", jar, "--max-filesize", "200M", "--match-filter", "duration <=? 180",
+            "-f", "bv*+ba/b", "-S", "res:720,vcodec:h264", "--merge-output-format", "mp4", "-j", "--no-simulate", "-o", out, "--", url,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            text, err = await asyncio.wait_for(p.communicate(), 90)
+        except asyncio.TimeoutError:
+            p.kill()
+            raise HTTPException(504, "Il download è troppo lento, riprova.")
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(jar)
+    if p.returncode or not os.path.exists(out):
+        print("social: copia", err.decode("utf8", "replace")[-300:], flush=True)
+        raise HTTPException(422, "Questo video non si può scaricare (privato, bloccato, foto o più lungo di 3 minuti).")
+    try:
+        i = json.loads(text.decode().strip().splitlines()[-1])
+        track, artist = str(i.get("track") or ""), str(i.get("artist") or "")
+    except (ValueError, IndexError):
+        track = artist = ""
+    known = track and artist and artist not in track        # «suono originale - autore» in tutte le lingue: non è una canzone
+    return out, f"{track} - {artist}"[:90] if known else ""
+
+
+def look(path):
+    """Descrive il video con il modello di visione, passando dalla coda della scheda video (porta 11435): aspetta che si liberi."""
+    import agent
+    cfg = json.loads(studio_row("SELECT v FROM kv WHERE k='config'")["v"])
+    return agent.describe_video(SimpleNamespace(cfg={**cfg, "ollama_url": "http://127.0.0.1:11435"}), path)
+
+
+def copy_request(desc, music):
+    """Testo della proposta: stessa scena, protagonista il cane. Senza parole che l'agente leggerebbe come «montaggio» o «foto»."""
+    desc = re.sub(r"\b(edit\w*|modif\w*|image\w*|photo\w*|picture\w*|https?://\S+)\b", "", " ".join(desc.split()), flags=re.I)
+    head = "Rifai questo video con il cane come unico protagonista al posto della persona: stessa scena, stesse azioni, stessa inquadratura. "
+    tail = f" Musica: {music}." if music else ""
+    return head + "Scena: " + desc[:780 - len(head) - len(tail) - 7] + tail
+
+
+def propose(text):
+    body = urllib.parse.urlencode({"text": text, "type": "video"}).encode()
+    with urllib.request.urlopen(urllib.request.Request(STUDIO + "/api/proposals", body), timeout=30) as r:
+        return json.load(r)["id"]
+
+
+async def copier():
+    """Una copia alla volta: guarda il video, poi la lascia all'agente come tua proposta."""
+    def state(cid, s, d):
+        jobs.db.execute("UPDATE copies SET state=?, detail=? WHERE id=?", (s, d, cid))
+        jobs.db.commit()
+    while True:
+        c = next(iter(jobs.rows("SELECT * FROM copies WHERE state='wait' ORDER BY id LIMIT 1")), None)
+        if not c:
+            copy_wake.clear()
+            await copy_wake.wait()
+            continue
+        path, _, music = c["src"].partition("|")
+        state(c["id"], "look", "Guardo il video…")
+        for left in range(9, -1, -1):
+            try:
+                pid = await asyncio.to_thread(propose, copy_request(await asyncio.to_thread(look, path), music))
+                state(c["id"], "done", f"In coda dall’agente (proposta #{pid})")
+                break
+            except Exception as e:                         # di solito: la scheda video è occupata da un altro modello
+                print("social: copia", repr(e)[:300], flush=True)
+                state(c["id"], "look" if left else "error", "Aspetto che la scheda video si liberi…" if left else "Non sono riuscito a guardare il video.")
+                if left:
+                    await asyncio.sleep(60)
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def add_copy(path, music=""):
+    cur = jobs.db.execute("INSERT INTO copies(created,src,state,detail) VALUES(?,?,'wait','In attesa')", (time.time(), f"{path}|{music}"))
+    jobs.db.commit()
+    copy_wake.set()
+    return {"id": cur.lastrowid, "ok": True}
+
+
 # --- API ---------------------------------------------------------------------------------------------------------
 @contextlib.asynccontextmanager
 async def lifespan(app):
-    global jobs, wake
-    jobs, wake = Jobs(JOBS_DB), asyncio.Event()
-    task = asyncio.create_task(worker())
+    global jobs, wake, copy_wake
+    jobs, wake, copy_wake = Jobs(JOBS_DB), asyncio.Event(), asyncio.Event()
+    tasks = [asyncio.create_task(worker()), asyncio.create_task(copier())]
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
     await br.stop()
 
 
@@ -754,7 +887,7 @@ async def guard(request: Request, call_next):
     origin = request.headers.get("origin", "")
     if request.method == "OPTIONS":
         resp = JSONResponse({})
-    elif request.url.path == "/accessi":                 # pagina senza dati: il codice lo usa lei per le API
+    elif request.url.path in ("/accessi", "/tiktok"):                 # pagina senza dati: il codice lo usa lei per le API
         resp = await call_next(request)
     else:
         why = allowed(request, request.headers.get("x-token"))
@@ -777,6 +910,75 @@ def site(platform):
 @app.get("/accessi")
 def accessi_page():
     return FileResponse(os.path.join(ROOT, "server", "web", "accessi.html"))
+
+
+@app.get("/tiktok")
+def tiktok_page():
+    return FileResponse(os.path.join(ROOT, "server", "web", "tiktok.html"))
+
+
+@app.post("/api/tiktok/open")
+async def tiktok_open(request: Request):
+    """Apre «Per te» nel browser virtuale. L'audio esce dalle casse del PC solo se stai guardando dal PC stesso."""
+    busy()
+    local = ipaddress.ip_address(request.client.host).is_loopback
+    try:
+        await br.start(sound=local)
+        if not await br.logged("tiktok"):
+            raise HTTPException(409, "Prima fai l’accesso a TikTok da 🔑 Accessi.")
+        page = next((p for p in br.ctx.pages if re.match(r"https://www\.tiktok\.com/(?!tiktokstudio)", p.url)), None) or br.ctx.pages[0]
+        await br.focus(page)
+        await page.goto("https://www.tiktok.com/foryou", wait_until="commit", timeout=45000)
+    except (PlaywrightError, RuntimeError) as e:
+        raise HTTPException(502, f"TikTok non si apre: {str(e).splitlines()[0][:150]}")
+    return {"sound": local}
+
+
+@app.post("/api/tiktok/copy")
+async def tiktok_copy():
+    """Copia il video che si vede ora nel browser virtuale."""
+    if not br.alive or not re.match(r"https://www\.tiktok\.com/", br.page.url):
+        raise HTTPException(409, "Apri prima TikTok.")
+    return add_copy(*await download_tiktok(tiktok_url({"id": await br.page.evaluate(CURRENT_JS)})))
+
+
+@app.get("/api/tiktok/current.js")
+def tiktok_js():
+    return JSONResponse({"js": CURRENT_JS})
+
+
+@app.post("/api/copy")
+async def copy_link(request: Request):
+    """Dal telefono: numero del video a schermo, oppure il link condiviso dall'app TikTok."""
+    return add_copy(*await download_tiktok(tiktok_url(await request.json())))
+
+
+@app.post("/api/copy/file")
+async def copy_file(request: Request):
+    """Un video scelto dalla galleria (il corpo della richiesta è il file)."""
+    os.makedirs(SOURCES, exist_ok=True)
+    path, size = os.path.join(SOURCES, f"tt_{time.time_ns()}.mp4"), 0
+    try:
+        with open(path, "wb") as f:
+            async for part in request.stream():
+                size += len(part)
+                if size > 300 * 2**20:
+                    raise HTTPException(413, "Il video è troppo grande (massimo 300 MB).")
+                f.write(part)
+        p = await asyncio.create_subprocess_exec("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_type",
+                                                 "-of", "csv=p=0", path, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        if b"video" not in (await p.communicate())[0]:
+            raise HTTPException(415, "Questo file non è un video.")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        raise
+    return add_copy(path)
+
+
+@app.get("/api/copies")
+async def copies():
+    return jobs.rows("SELECT id,created,state,detail FROM copies ORDER BY id DESC LIMIT 20")
 
 
 @app.get("/api/accounts")

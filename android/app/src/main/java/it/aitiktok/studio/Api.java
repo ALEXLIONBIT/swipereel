@@ -109,10 +109,15 @@ final class Api {
 
     /** Chiamata al servizio di pubblicazione: json null = lettura. Gli errori hanno gia' il testo da mostrare. */
     static String social(String path, String json) throws Exception {
+        return social(path, json, null, 20000);
+    }
+
+    /** Come sopra, ma con piu' tempo (il PC scarica un video) oppure mandando un file intero. */
+    static String social(String path, String json, File file, int timeoutMs) throws Exception {
         String url = socialBase() + path;
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(6000);
-        c.setReadTimeout(20000);
+        c.setReadTimeout(timeoutMs);
         c.setRequestProperty("X-Token", token);
         int code;
         try {
@@ -121,6 +126,16 @@ final class Api {
                 c.setDoOutput(true);
                 c.setRequestProperty("Content-Type", "application/json");
                 try (OutputStream o = c.getOutputStream()) { o.write(json.getBytes(StandardCharsets.UTF_8)); }
+            }
+            if (file != null) {
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(file.length());
+                c.setRequestProperty("Content-Type", "application/octet-stream");
+                try (InputStream fi = new FileInputStream(file); OutputStream o = c.getOutputStream()) {
+                    byte[] b = new byte[65536]; int n;
+                    while ((n = fi.read(b)) > 0) o.write(b, 0, n);
+                }
             }
             code = c.getResponseCode();
         } catch (IOException e) {

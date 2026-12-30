@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SwipeReel · TikTok</title>
+<style>
+:root{--line:#262b36;--tx:#e8eaf0;--mut:#8b93a7;--acc:#7c5cff}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:#181b22;color:var(--tx);font:15px/1.45 system-ui,sans-serif;overflow:hidden}
+button{background:var(--line);color:var(--tx);border:0;border-radius:10px;padding:9px 12px;font:inherit;cursor:pointer}button:disabled{opacity:.5}
+#bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px}#copy{background:var(--acc);color:#fff;font-weight:700;font-size:17px;padding:11px 22px}
+#msg{flex:1;min-width:160px;font-size:13px;color:var(--mut)}#view{flex:1;min-height:0;display:flex;justify-content:center}
+#box{height:100%;overflow:auto}#scr{display:block;max-width:100%;max-height:100%;touch-action:none;outline:none;border-radius:10px;background:#000}#scr.big{max-width:none;width:1100px;touch-action:pan-x pan-y}
+</style></head><body>
+<div id="bar"><button id="copy" disabled>📋 Copia questo video</button><button data-key="ArrowUp" title="Precedente">▲</button><button data-key="ArrowDown" title="Prossimo">▼</button>
+ <button data-k="back" title="Indietro">←</button><button id="zoom" title="Ingrandisci">🔍</button><span id="msg">Apro TikTok…</span></div>
+<div id="view" hidden><div id="box"><img id="scr" tabindex="0" draggable="false" alt="Apro TikTok…"></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const TOK=new URLSearchParams(location.hash.slice(1)).get('t')||'';
+history.replaceState(null,'','/tiktok');
+function fail(m){$('msg').textContent=m?'⚠️ '+m:''}
+async function api(path,post){
+ const r=await fetch('/api'+path,{method:post?'POST':'GET',headers:TOK?{'X-Token':TOK}:{}});
+ const j=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error(j.detail||'Errore '+r.status);
+ return j;
+}
+// --- finestra del browser virtuale -------------------------------------------------------------------------
+let ws=null,url='';
+const send=m=>{if(ws&&ws.readyState===1)ws.send(JSON.stringify(m))};
+function show(name){
+ hide();$('view').hidden=false;
+ const s=ws=new WebSocket('ws://'+location.host+'/live');
+ s.binaryType='blob';
+ s.onopen=()=>s.send(JSON.stringify({t:TOK}));
+ s.onmessage=e=>{const old=url;url=URL.createObjectURL(e.data);$('scr').src=url;if(old)URL.revokeObjectURL(old)};
+ s.onclose=e=>{if(ws===s)fail(e.reason||'Finestra scollegata: premi di nuovo Apri.')};
+ $('scr').focus({preventScroll:true});
+}
+function hide(){const s=ws;ws=null;if(s)s.close();$('view').hidden=true}
+for(const b of document.querySelectorAll('#bar [data-k]'))b.onclick=()=>send({k:b.dataset.k});
+for(const b of document.querySelectorAll('#bar [data-key]'))b.onclick=()=>send({k:'key',t:b.dataset.key});
+const scr=$('scr'),at=e=>{const r=scr.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height}};
+let moved=0;
+// col dito: un tocco è un clic, trascinare scorre la pagina (o l'immagine, se ingrandita)
+let finger=null;
+scr.onpointerdown=e=>{
+ if(e.pointerType==='touch'){finger={y:e.clientY,x0:e.clientX,y0:e.clientY};return}
+ e.preventDefault();scr.focus({preventScroll:true});scr.setPointerCapture(e.pointerId);send({k:'down',...at(e)});
+};
+scr.onpointerup=e=>{
+ if(e.pointerType==='touch'){
+  if(finger&&Math.hypot(e.clientX-finger.x0,e.clientY-finger.y0)<10){send({k:'down',...at(e)});send({k:'up',...at(e)})}
+  finger=null;return;
+ }
+ send({k:'up',...at(e)});
+};
+scr.onpointercancel=()=>finger=null;
+scr.onpointermove=e=>{
+ if(Date.now()-moved<=40)return;
+ moved=Date.now();
+ if(e.pointerType!=='touch')return send({k:'move',...at(e)});
+ if(finger&&!scr.classList.contains('big')&&Math.abs(e.clientY-finger.y)>4){send({k:'wheel',dy:(finger.y-e.clientY)*3,...at(e)});finger.y=e.clientY}
+};
+$('zoom').onclick=()=>scr.classList.toggle('big');
+scr.addEventListener('wheel',e=>{e.preventDefault();send({k:'wheel',dy:e.deltaY,...at(e)})},{passive:false});
+const KEYS=['Enter','Backspace','Delete','Tab','Escape','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'];
+scr.onkeydown=e=>{
+ if(KEYS.includes(e.key))send({k:'key',t:e.key});
+ else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a')send({k:'key',t:'Control+a'});
+ else if(e.key.length===1&&(!e.ctrlKey&&!e.metaKey||e.getModifierState('AltGraph')))send({k:'text',t:e.key});
+ else return;                                          // Ctrl+V passa dall'evento «paste»
+ e.preventDefault();
+};
+document.addEventListener('paste',e=>{if(document.activeElement===scr){send({k:'text',t:e.clipboardData.getData('text')});e.preventDefault()}});
+
+$('copy').onclick=async()=>{
+ $('copy').disabled=true;$('msg').textContent='Scarico il video…';
+ try{const c=await api('/tiktok/copy',true);$('msg').textContent='Copiato ✓ Continua pure: quando è pronto lo trovi in home.';follow(c.id)}catch(e){fail(e.message)}
+ $('copy').disabled=false;scr.focus({preventScroll:true});
+};
+async function follow(id){
+ const c=(await api('/copies').catch(()=>[])).find(c=>c.id===id);
+ if(c&&c.state==='done')$('msg').textContent='✓ '+c.detail;else if(c&&c.state==='error')fail(c.detail);else setTimeout(()=>follow(id),5000);
+}
+api('/tiktok/open',true).then(r=>{show('TikTok');$('copy').disabled=false;$('msg').textContent=r.sound?'Scorri con la rotella o le frecce. L’audio esce dalle casse del PC.':'Scorri con la rotella, le frecce o il dito. Da qui l’audio non si sente.'},e=>fail(e.message));
+</script></body></html>

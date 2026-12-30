@@ -8,6 +8,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <queries>
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.ss.android.ugc.trill" />
+    </queries>
+
     <application
         android:label="SwipeReel"
         android:icon="@mipmap/ic_launcher"
@@ -29,6 +34,20 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="aitiktok" />
+            </intent-filter>
+        </activity>
+        <!-- nel menu Condividi di TikTok: copia il video senza aprire SwipeReel -->
+        <activity
+            android:name=".CopyActivity"
+            android:label="SwipeReel: copia"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
         <service android:name=".WatchService" android:exported="false" android:foregroundServiceType="specialUse">

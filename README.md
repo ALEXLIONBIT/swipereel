@@ -70,11 +70,20 @@ Con 🔑 **Accessi** (client PC e app) entri una volta in TikTok, YouTube e Inst
 ```
 
 - Le foto su YouTube escono come **Post** del canale, i video come Shorts. Sul telefono, tenendo premuto 📤 scegli il social al volo.
+- Anche dai preferiti: tocca una foto o un video e scegli 📤 Condividi.
 - La password la scrivi tu nella finestra del sito: SwipeReel non la salva. Resta la sessione, in `data/browser` (fuori da git). Trattala come una password.
 - La pagina si apre solo dal PC stesso o via Tailscale, mai dalla rete locale in chiaro.
 - CAPTCHA, verifiche e pagine cambiate non vengono aggirati: la pubblicazione si ferma con ✋ e la finisci tu da «Apri la finestra».
 - I siti possono limitare gli account che pubblicano con strumenti automatici: usalo con moderazione.
 - Prova senza pubblicare: `SOCIAL_DRY_RUN=1 ./run-social.sh`.
+
+## Copia da TikTok
+
+📋 apre TikTok: scorri normalmente e premi **Copia questo video**. Il PC lo scarica (se si può), lo guarda e lascia all'agente una proposta: stessa scena e stesse azioni, con il cane protagonista. Quando è pronto compare in home.
+
+- **Web**: TikTok gira nel browser virtuale, con l'accesso fatto da 🔑. L'audio esce dalle casse del PC, solo se sei su quel PC.
+- **Telefono**: la prima volta entra in TikTok dalla finestra che si apre. In alternativa, dall'app TikTok: Condividi → SwipeReel.
+- Per copiare un file: ⚙️ Impostazioni → 📋 Copia un video.
 
 ## Installazione
 

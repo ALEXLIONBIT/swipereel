@@ -424,7 +424,7 @@ public class MainActivity extends Activity {
         bProp.setOnClickListener(v -> showProposal(0, ""));
         bLiked.setOnClickListener(v -> showLiked());
         bSet.setOnClickListener(v -> showSettings());
-        bCopy.setOnClickListener(v -> pickCopyVideos());
+        bCopy.setOnClickListener(v -> showTikTok());
         bDown.setOnClickListener(v -> saveCurrent());
         btnRow.addView(bDown);
         btnRow.addView(bThink);
@@ -1206,12 +1206,15 @@ public class MainActivity extends Activity {
 
     TextView pubTv;                       // avviso sopra il video: conto alla rovescia e stato della pubblicazione
     Runnable pubR;
+    boolean sent;                         // il video e' gia' partito: non si annulla piu'
+    AlertDialog pubDlg;                   // stesso avviso quando si condivide dalla galleria
 
     static String siteName(String id) { return "youtube".equals(id) ? "YouTube" : "tiktok".equals(id) ? "TikTok" : "Instagram"; }
 
     /** Mostra l'avviso; next (se c'e') parte dopo ms, altrimenti l'avviso sparisce. Un tocco esegue onTap. */
     void pub(String s, Runnable onTap, int ms, Runnable next) {
         ui.removeCallbacks(pubR);
+        if (pubDlg != null) pubDlg.setMessage(s.replace("\nTocca qui per annullare", ""));
         pubTv.setText(s);
         pubTv.setVisibility(View.VISIBLE);
         pubTv.setOnClickListener(v -> { ui.removeCallbacks(pubR); pubTv.setVisibility(View.GONE); if (onTap != null) onTap.run(); });
@@ -1220,13 +1223,33 @@ public class MainActivity extends Activity {
     }
 
     /** Tasto 📤 al centro: pubblica sui social scelti nelle impostazioni, con 5 secondi per annullare. */
-    void shareNow() {
-        final Item t = current;
+    void shareNow() { shareItem(current); }
+
+    /** Dalla galleria l'avviso sta in una finestra, perche' quella dei preferiti copre il video. */
+    void shareFromGallery(int id, String title, boolean photo) {
+        Item t = new Item();
+        t.id = id; t.title = title; t.photo = photo;
+        pubDlg = new AlertDialog.Builder(this, DIALOG).setTitle("📤 Condividi").setMessage("Un attimo…")
+                .setPositiveButton("Chiudi", null).setNegativeButton("Annulla", (x, w) -> x.cancel()).create();
+        pubDlg.setCanceledOnTouchOutside(false);
+        pubDlg.setOnCancelListener(x -> {                         // Annulla o tasto indietro durante il conto
+            ui.removeCallbacks(pubR);
+            pubTv.setVisibility(View.GONE);
+            toast(sent ? "Continua il PC" : "Annullato");
+        });
+        pubDlg.setOnDismissListener(x -> { pubDlg = null; });
+        sent = false;
+        pubDlg.show();
+        pubDlg.getButton(AlertDialog.BUTTON_POSITIVE).setVisibility(View.GONE);        // durante il conto si puo' solo annullare
+        shareItem(t);
+    }
+
+    void shareItem(final Item t) {
         if (t == null || t.trend || "source".equals(t.kind)) { toast("Nessun video da condividere"); return; }
         Api.async(() -> new JSONObject(Api.social("/api/settings", null)), (p, e) -> {
-            if (e != null) { toast(e.getMessage()); return; }
+            if (e != null) { pub("⚠️ " + e.getMessage(), null, 8000, null); return; }
             JSONArray to = p.optJSONArray("targets");
-            if (to == null || to.length() == 0) { toast("Scegli dove pubblicare quando premi 📤"); showSettings(); return; }
+            if (to == null || to.length() == 0) { if (pubDlg != null) pubDlg.dismiss(); toast("Scegli dove pubblicare quando premi 📤"); showSettings(); return; }
             StringBuilder where = new StringBuilder();
             for (int i = 0; i < to.length(); i++) {
                 String id = to.optString(i);
@@ -1243,6 +1266,11 @@ public class MainActivity extends Activity {
     }
 
     void sendToSocials(Item t) {
+        sent = true;
+        if (pubDlg != null) {                                    // da qui in poi non si annulla piu': solo Chiudi
+            pubDlg.getButton(AlertDialog.BUTTON_NEGATIVE).setVisibility(View.GONE);
+            pubDlg.getButton(AlertDialog.BUTTON_POSITIVE).setVisibility(View.VISIBLE);
+        }
         pub("📤 Mando al PC…", null, 60000, null);
         Api.async(() -> new JSONArray(Api.social("/api/share", new JSONObject().put("id", t.id).toString())), (r, e) -> {
             if (e != null) { pub("⚠️ " + e.getMessage(), null, 8000, null); return; }
@@ -1652,7 +1680,7 @@ public class MainActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_GET_CONTENT);
         i.setType("video/*");
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        startActivityForResult(Intent.createChooser(i, "Scegli video da copiare con te"), REQ_COPY);
+        startActivityForResult(Intent.createChooser(i, "Scegli i video da copiare"), REQ_COPY);
     }
 
     /** Copia uno o piu' video dalla galleria: l'AI li guarda e li rifa' con te protagonista (stessa scena/azione). */
@@ -1674,19 +1702,94 @@ public class MainActivity extends Activity {
             if (e != null) { toast("Non riesco a leggere i video: " + e.getMessage()); return; }
             final int[] done = {0}, fail = {0};
             for (File f : files) {
-                Map<String, String> fields = new HashMap<>();
-                fields.put("text", "");
-                fields.put("type", "copia");
-                Api.async(() -> Api.postMultipart("/api/proposals", fields, "audio", null, "video", f, "image", null), (r, err) -> {
+                Api.async(() -> Api.social("/api/copy/file", null, f, 120000), (r, err) -> {
                     f.delete();
-                    if (err == null) done[0]++; else fail[0]++;
-                    if (done[0] + fail[0] == files.size()) {
-                        toast("Copia con te: " + done[0] + " video in coda" + (fail[0] > 0 ? ", " + fail[0] + " falliti" : "")
-                                + " ✓ (accendi l'agente se è spento)");
+                    if (err == null) done[0]++; else { fail[0]++; toast("⚠️ " + err.getMessage()); }
+                    if (done[0] > 0 && done[0] + fail[0] == files.size()) {
+                        toast(done[0] + " video da copiare ✓ Quando sono pronti li trovi in home");
                     }
                 });
             }
         });
+    }
+
+    // ------------------------------------------------------------------ copia da TikTok
+    /** Scarica sul PC il video TikTok (numero o link) e lo mette in coda per la copia. */
+    void copyTikTok(String key, String value) {
+        toast("Copio questo video…");
+        Api.async(() -> Api.social("/api/copy", new JSONObject().put(key, value).toString(), null, 120000), (r, e) ->
+                toast(e == null ? "Copiato ✓ Quando è pronto lo trovi in home" : "⚠️ " + e.getMessage()));
+    }
+
+    /** TikTok dentro l'app, da scorrere normalmente, con il tasto Copia in basso. */
+    void showTikTok() {
+        final android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar);
+        final android.webkit.WebView web = new android.webkit.WebView(this);
+        android.webkit.WebSettings ws = web.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setUseWideViewPort(true);
+        ws.setLoadWithOverviewMode(true);
+        // la versione telefono si blocca dopo un video per farti aprire l'app: uso quella da PC, stretta
+        String chrome = ws.getUserAgentString().replaceAll(".*Chrome/([0-9]+).*", "$1");
+        ws.setUserAgentString("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chrome + ".0.0.0 Safari/537.36");
+        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+        web.setBackgroundColor(Color.BLACK);
+        final String narrow = "(()=>{const w='width=560';const f=()=>{let m=document.querySelector('meta[name=viewport]');"
+                + "if(!m){if(!document.head)return;m=document.createElement('meta');m.name='viewport';document.head.append(m)}if(m.content!==w)m.content=w};"
+                + "f();if(!window.__sr){window.__sr=setInterval(f,700)}})()";
+        web.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v, android.webkit.WebResourceRequest r) {
+                return !"https".equals(r.getUrl().getScheme());        // niente salti all'app TikTok o al negozio
+            }
+            @Override public void onPageCommitVisible(android.webkit.WebView v, String url) { v.evaluateJavascript(narrow, null); }
+            @Override public void onPageFinished(android.webkit.WebView v, String url) { v.evaluateJavascript(narrow, null); }
+        });
+        web.setWebChromeClient(new android.webkit.WebChromeClient());
+        final TextView copy = button("📋 Copia questo video", ACC), close = button("✕", LINE), app = button("App TikTok", LINE);
+        final String[] js = {""};
+        Api.async(() -> new JSONObject(Api.social("/api/tiktok/current.js", null)).optString("js"), (r, e) -> { if (e == null) js[0] = r; else toast(e.getMessage()); });
+        copy.setOnClickListener(v -> web.evaluateJavascript(js[0].isEmpty() ? "''" : js[0], id -> {
+            String n = String.valueOf(id).replaceAll("[^0-9]", "");
+            if (n.length() < 15) toast("Qui non c'è un video da copiare (le LIVE e le foto non si possono)");
+            else copyTikTok("id", n);
+        }));
+        close.setOnClickListener(v -> d.dismiss());
+        app.setOnClickListener(v -> {
+            for (String p : new String[]{"com.zhiliaoapp.musically", "com.ss.android.ugc.trill"}) {
+                Intent i = getPackageManager().getLaunchIntentForPackage(p);
+                if (i == null) continue;
+                d.dismiss();
+                startActivity(i);
+                Toast.makeText(this, "Sul video: Condividi → SwipeReel, e lo copio", Toast.LENGTH_LONG).show();
+                return;
+            }
+            toast("L'app TikTok non è installata");
+        });
+        LinearLayout bar = hbox();
+        bar.setPadding(dp(4), 0, dp(4), dp(4));
+        bar.addView(close, new LinearLayout.LayoutParams(dp(48), -2));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2, 1f);
+        cp.setMargins(dp(6), 0, dp(6), 0);
+        bar.addView(copy, cp);
+        bar.addView(app, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout col = vbox();
+        col.setFitsSystemWindows(true);
+        col.setBackgroundColor(Color.BLACK);
+        col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
+        col.addView(bar);
+        d.setContentView(col);
+        d.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        d.setOnKeyListener((x, code, ev) -> {
+            if (code != android.view.KeyEvent.KEYCODE_BACK || ev.getAction() != android.view.KeyEvent.ACTION_UP || !web.canGoBack()) return false;
+            web.goBack();
+            return true;
+        });
+        d.setOnDismissListener(x -> web.destroy());
+        if (video != null) video.pause();
+        d.show();
+        web.loadUrl("https://www.tiktok.com/foryou");
     }
 
     // ------------------------------------------------------------------ preferiti, galleria, impostazioni
@@ -1856,11 +1959,12 @@ public class MainActivity extends Activity {
     }
 
     void likedActions(int id, String title, boolean photo) {
-        String[] opts = photo ? new String[]{"🖼️ Guarda e salva nella galleria"}
-                : new String[]{"▶️ Guarda e salva nella galleria", "✏️ Modifica con l'AI"};
+        String look = photo ? "🖼️ Guarda e salva nella galleria" : "▶️ Guarda e salva nella galleria";
+        String[] opts = photo ? new String[]{"📤 Condividi", look} : new String[]{"📤 Condividi", look, "✏️ Modifica con l'AI"};
         new AlertDialog.Builder(this, DIALOG).setTitle(title)
                 .setItems(opts, (d, w) -> {
-                    if (w == 0) saveLiked(id, title, photo);
+                    if (w == 0) shareFromGallery(id, title, photo);
+                    else if (w == 1) saveLiked(id, title, photo);
                     else showProposal(id, title);
                 }).show();
     }
@@ -2040,6 +2144,10 @@ public class MainActivity extends Activity {
         timerBtn.setOnClickListener(v -> showTimer());
         box.addView(timerBtn);
         
+        TextView gal = button("📋 Copia un video dalla galleria", ACC);
+        gal.setOnClickListener(v -> pickCopyVideos());
+        box.addView(gal);
+
         TextView addSong = button("🎵 Aggiungi canzone", ACC);
         addSong.setOnClickListener(v -> showAddSongDialog());
         box.addView(addSong);
