@@ -25,10 +25,11 @@ MUSE = "hf:magnitudedev/Muse-Glimmer-1.5-30B-GGUF/IQ2_XXS/Muse-Glimmer-1.5-30B-I
 W, H, FPS = 1024, 576, 24
 
 DEFAULT_CAST = {
-    "hero": "the hero, a tall armored human in sleek deep blue armor with gold trim and a completely closed smooth helmet with one "
-            "horizontal glowing cyan visor, face never visible, a small glowing golden star on the chest plate",
+    "hero": "the robot knight, a tall humanoid robot in sleek deep blue metal armor with gold trim and a completely closed smooth metal "
+            "helmet with one horizontal glowing cyan visor (a machine, not a person, no face), a glowing golden star on the chest plate",
     "dog": "a small friendly dog with a short white coat and one black ear",
 }
+ONLY = "These are the only characters: each appears exactly once, and there are no human beings anywhere."
 LOOK = "Photorealistic cinematic film still, epic movie lighting, rich colors, sharp focus, no text, no letters, no watermark."
 
 
@@ -215,7 +216,7 @@ def cast(who):
 
 def keyframe(d, s, path):
     who = s.get("who") or []
-    prompt = f"{s['still']} " + (f"Characters: {cast(who)}. " if who else "") + (s.get("look") or LOOK)
+    prompt = f"{s['still']} " + (f"Characters: {cast(who)}. {ONLY} " if who else "") + (s.get("look") or LOOK)
     out = sh([PY, "-I", os.path.join(TOOLS, "image_gen.py"), "--prompt", prompt, "--width", "1280", "--height", "720",
               "--seed", str(s.get("seed", 2027 + s["n"])), "--prefix", f"swipetube/{os.path.basename(d)}"], 900)
     shutil.copyfile(output_of(out), path)
@@ -223,7 +224,7 @@ def keyframe(d, s, path):
 
 def clip(d, s, start, path, sec):
     who = s.get("who") or []
-    prompt = ("Use the provided start image as the first frame. " + (f"Keep these characters EXACTLY the same: {cast(who)}. " if who else "")
+    prompt = ("Use the provided start image as the first frame. " + (f"Keep these characters EXACTLY the same: {cast(who)}. {ONLY} " if who else "")
               + (f"{s['look']} " if s.get("look") else "") + f"{s['motion']} Sound: {s['sound']}. No speech, no voices talking, no subtitles, no text.")
     out = sh([PY, "-I", os.path.join(TOOLS, "h3_gen.py"), "--image", start, "--width", str(W), "--height", str(H), "--seconds", str(sec),
               "--seed", str(s.get("seed", 100 + s["n"])), "--prefix", f"swipetube/{os.path.basename(d)}", "--prompt", prompt], 3600)
