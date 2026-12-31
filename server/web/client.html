@@ -42,6 +42,13 @@ input[type=text],textarea{width:100%}textarea{min-height:90px}
 dialog[open]{display:flex;flex-direction:column}
 #dBody{overflow:auto;min-height:0}.end{flex-wrap:wrap}
 button:disabled{opacity:.45;cursor:default}
+#dlg.tube{width:min(1100px,96vw);max-height:94vh}
+.films{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
+.film{cursor:pointer;min-width:0}.film b{display:block;margin-top:6px;overflow-wrap:anywhere}
+.cover{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:16/9;background:var(--bg);border-radius:10px;overflow:hidden;font-size:34px}
+.cover img{width:100%;height:100%;object-fit:cover}
+.film progress{width:100%;accent-color:var(--acc)}
+video.film{display:block;width:100%;max-height:62vh;aspect-ratio:16/9;background:#000;border-radius:10px}
 .cell{position:relative}
 .cell.sel::after{content:'✓';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;color:#fff;background:#ff5d6c99;border-radius:10px;pointer-events:none}
 .picks{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:8px;position:sticky;top:0;z-index:1;background:var(--card)}
@@ -57,6 +64,7 @@ button:disabled{opacity:.45;cursor:default}
  <button id="bRep" title="Segnala un problema">🚩</button>
  <button id="bLiked" title="Preferiti">❤️</button>
  <button id="bCopy" title="Copia un video da TikTok">📋</button>
+ <button id="bTube" title="I film lunghi, uno a notte">🎬 SwipeTube</button>
  <button id="bDown" title="Scarica">⬇️</button>
  <button id="bAcc" title="Accessi: TikTok, YouTube, Instagram">🔑</button>
  <button id="bTimer" title="Timer dell'agente">⏰</button>
@@ -108,7 +116,8 @@ const form=(p,o)=>{const f=new FormData();for(const k in o)f.append(k,o[k]);retu
 function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
 function toast(msg){$('status').textContent='⚠️ '+msg}
 
-function dialog(title,body,buttons=[]){
+function dialog(title,body,buttons=[],cls=''){
+ $('dlg').className=cls;
  $('dTitle').textContent=title;$('dBody').replaceChildren(...body);
  $('dEnd').replaceChildren(...buttons,el('button',{textContent:'Chiudi',onclick:()=>$('dlg').close()}));
  if(!$('dlg').open)$('dlg').showModal();
@@ -166,7 +175,8 @@ function show(){
  }
 }
 function play(){
- if($('dlg').open&&$('dBody').querySelector('iframe'))return;      // davanti c'è TikTok o gli accessi: riparte alla chiusura
+ // davanti c'è TikTok, gli accessi o SwipeTube: riparte alla chiusura
+ if($('dlg').open&&($('dlg').classList.contains('tube')||$('dBody').querySelector('iframe')))return;
  const v=$('vid');
  v.play().catch(e=>{if(e.name!=='NotAllowedError')return;v.muted=true;v.play().catch(()=>{});toast('Audio spento: premi M o tocca il video')});
 }
@@ -305,10 +315,10 @@ async function socialBase(){
  }
  return 'http://'+socialHost+':8789';
 }
-async function social(path,body){
+async function social(path,body,method){
  const h={},raw=body instanceof Blob;if(TOK)h['X-Token']=TOK;if(body)h['Content-Type']=raw?'application/octet-stream':'application/json';
  let r;
- try{r=await fetch(await socialBase()+'/api'+path,{method:body?'POST':'GET',headers:h,body:raw?body:body?JSON.stringify(body):undefined})}
+ try{r=await fetch(await socialBase()+'/api'+path,{method:method||(body?'POST':'GET'),headers:h,body:raw?body:body?JSON.stringify(body):undefined})}
  catch(e){throw new Error('Il servizio di pubblicazione non risponde (da un altro PC serve Tailscale)')}
  const j=await r.json().catch(()=>({}));
  if(!r.ok)throw new Error(j.detail||'Errore '+r.status);
@@ -425,6 +435,12 @@ async function settings(note){
   body.push(...SITES.map(([label,id],i)=>row(boxes[i],label+(id==='youtube'?' (le foto come Post)':''),acc.find(a=>a.id===id).ok?'':'  · accesso da fare')),
    el('button',{textContent:'🔑 Accessi',onclick:()=>$('bAcc').onclick()}),' ',el('button',{textContent:'📋 Copia un video dal PC',onclick:copyFiles}),el('hr',{style:'border:0;border-top:1px solid var(--line);margin:14px 0'}),
    row(hd,'Aspetta la versione HD'),row(kids,'I video sono creati per bambini (YouTube)'));
+  const night=el('input',{type:'checkbox',checked:p.tube_night}),hour=el('input',{type:'time',value:p.tube_hour,required:true});
+  const saveTube=()=>{if(hour.value)social('/settings',{tube_night:night.checked,tube_hour:hour.value}).then(()=>msg.textContent='Salvato ✓',e=>msg.textContent='⚠️ '+e.message)};
+  night.onchange=hour.onchange=saveTube;
+  body.push(el('hr',{style:'border:0;border-top:1px solid var(--line);margin:14px 0'}),row(night,'🎬 SwipeTube: crea un film ogni notte'),
+   el('p',{style:'margin:8px 0'},el('label',{},'Ora di inizio ',hour)),
+   el('p',{className:'mut',textContent:'Tiene la scheda video occupata per ore. Vale l’orario del PC.'}));
  }catch(e){msg.textContent='⚠️ '+e.message}
  const fast=el('input',{type:'checkbox',checked:localStorage.getItem('sr_speed')==='1',onchange:()=>$('speed').onclick()});
  body.push(el('p',{style:'margin:8px 0'},el('label',{},fast,' ⚡ Modalità veloce: non chiede il motivo')));
@@ -470,6 +486,60 @@ $('bLiked').onclick=async()=>{
  dialog('❤️ Preferiti ('+list.length+')',[picks,grid]);
  paint();
 };
+
+// --- SwipeTube: i film orizzontali, uno a notte. Li tiene il PC sulla porta 8789; titoli e testi sono dell'AI: solo testo. -----
+const clock=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const day=t=>t?new Date(t*1000).toLocaleDateString('it-IT',{day:'numeric',month:'long'}):'';
+let tubeTimer=0;
+async function openTube(){
+ clearTimeout(tubeTimer);
+ $('vid').pause();
+ try{
+  const base=await socialBase(),media=(f,what)=>au(base+'/api/tube/'+encodeURIComponent(f.id)+'/'+what);
+  const grid=el('div',{className:'films'});
+  let last='';
+  const paint=list=>{
+   const now=JSON.stringify(list);
+   if(now===last)return;
+   last=now;
+   grid.replaceChildren(...list.map(f=>{
+    const cover=el('div',{className:'cover'},f.has_cover?el('img',{src:media(f,'cover'),alt:'',loading:'lazy'}):'🎬');
+    const under=f.state==='generating'?[el('progress',{max:100,value:f.progress}),el('div',{className:'mut',textContent:f.progress+'% · '+f.detail})]
+     :[el('div',{className:'mut',textContent:f.state==='error'?'⚠️ '+(f.detail||'Non riuscito'):[f.seconds?clock(f.seconds):'',day(f.created)].filter(Boolean).join(' · ')})];
+    return el('div',{className:'film',onclick:()=>openFilm(f,media)},cover,el('b',{textContent:f.title}),...under);
+   }));
+   if(!list.length)grid.replaceChildren(el('p',{className:'mut',textContent:'Ancora nessun film. Il primo arriva di notte: l’orario si cambia in ⚙️ Impostazioni.'}));
+  };
+  paint(await social('/tube'));
+  dialog('🎬 SwipeTube',[grid],[],'tube');
+  $('vid').pause();
+  const follow=async()=>{                                        // avanzamento in diretta finché l'elenco è aperto
+   if(!grid.isConnected)return;
+   try{paint(await social('/tube'))}catch(e){}
+   if(grid.isConnected)tubeTimer=setTimeout(follow,5000);
+  };
+  tubeTimer=setTimeout(follow,5000);
+ }catch(e){toast(e.message)}
+}
+function openFilm(f,media){
+ clearTimeout(tubeTimer);
+ const top=f.has_film?el('video',{className:'film',src:media(f,'film'),controls:true,autoplay:true,playsInline:true,poster:f.has_cover?media(f,'cover'):''})
+  :el('div',{className:'cover'},f.has_cover?el('img',{src:media(f,'cover'),alt:''}):'🎬');
+ const note=f.state==='ready'?'':f.state==='error'?'⚠️ '+(f.detail||'Non riuscito'):'⏳ '+f.progress+'% · '+f.detail;
+ const info=[note,f.seconds?clock(f.seconds):'',day(f.created)].filter(Boolean).join(' · ');
+ const err=el('p',{className:'mut'});
+ const remove=async()=>{
+  if(!confirm('Eliminare il film «'+f.title+'»?\nViene cancellato dal PC e non si può recuperare.'))return;
+  if(top.tagName==='VIDEO'){top.pause();top.removeAttribute('src');top.load()}       // lascia libero il file
+  try{await social('/tube/'+encodeURIComponent(f.id),null,'DELETE');await openTube()}catch(e){err.textContent='⚠️ '+e.message}
+ };
+ const buttons=[el('button',{textContent:'← SwipeTube',onclick:openTube})];
+ if(f.state!=='generating')buttons.push(el('button',{textContent:'🗑 Elimina',onclick:remove}));
+ if(f.has_film)buttons.push(el('button',{className:'acc',textContent:'⬇ Scarica',onclick:()=>el('a',{href:media(f,'film')+(TOK?'&':'?')+'download=1'}).click()}));
+ dialog(f.title,[top,el('p',{className:'mut',textContent:info}),err,el('p',{textContent:f.description,style:'white-space:pre-wrap'}),
+  ...(f.scenes.length?[el('b',{textContent:'Scene'}),...f.scenes.map(s=>el('div',{className:'th'},el('b',{textContent:s.n+'. '+s.title}),el('div',{className:'mut',textContent:s.text})))]:[])],buttons,'tube');
+}
+$('bTube').onclick=openTube;
 
 // Uno alla volta, anche a finestra chiusa: per ognuno il PC prepara l'HD, poi il browser lo salva nei Download.
 const dlQueue=[];

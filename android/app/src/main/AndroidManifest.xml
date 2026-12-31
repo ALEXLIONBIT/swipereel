@@ -36,6 +36,13 @@
                 <data android:scheme="aitiktok" />
             </intent-filter>
         </activity>
+        <!-- un film di SwipeTube a tutto schermo, in orizzontale -->
+        <activity
+            android:name=".TubePlayerActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <!-- nel menu Condividi di TikTok: copia il video senza aprire SwipeReel -->
         <activity
             android:name=".CopyActivity"

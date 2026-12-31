@@ -427,6 +427,10 @@ public class MainActivity extends Activity {
         bCopy.setOnClickListener(v -> copyFromTikTok());
         bCopy.setOnLongClickListener(v -> { chooseTikTok(); return true; });
         bDown.setOnClickListener(v -> saveCurrent());
+        TextView bTube = iconBtn("🎬");
+        bTube.setContentDescription("SwipeTube");
+        bTube.setOnClickListener(v -> showTube());
+        btnRow.addView(bTube);
         btnRow.addView(bDown);
         btnRow.addView(bThink);
         btnRow.addView(bRep);
@@ -2083,6 +2087,7 @@ public class MainActivity extends Activity {
         LinearLayout box = vbox();
         box.setPadding(dp(22), dp(8), dp(22), dp(4));
         addShareSettings(box);
+        addTubeSettings(box);
         Switch sp = new Switch(this);
         sp.setText("⚡ Modalità veloce  ");
         sp.setTextColor(Color.WHITE);
@@ -2138,6 +2143,158 @@ public class MainActivity extends Activity {
         dash.setOnClickListener(v -> { dlg.dismiss(); showDashboard(); });
         box.addView(dash);
         dlg.show();
+    }
+
+    /** SwipeTube: un film a notte. L'impostazione la tiene il PC, quindi vale anche per il web. */
+    void addTubeSettings(LinearLayout box) {
+        final Switch on = new Switch(this);
+        on.setText("🎬 SwipeTube: crea un film ogni notte  ");
+        on.setTextColor(Color.WHITE);
+        on.setTextSize(16);
+        on.setPadding(0, dp(14), 0, 0);
+        on.setEnabled(false);
+        final TextView hour = button("🕐 Ora di inizio: …", CARD);
+        hour.setEnabled(false);
+        final TextView note = text("Carico…", 12, MUT, false);
+        note.setPadding(0, dp(2), 0, dp(14));
+        box.addView(on);
+        box.addView(hour);
+        box.addView(note);
+        final String about = "Tiene la scheda video del PC occupata per ore. Vale l'orario del PC.";
+        Api.async(() -> new JSONObject(Api.social("/api/settings", null)), (p, e) -> {
+            if (e != null) { note.setText("⚠️ " + e.getMessage()); return; }
+            final String[] at = {p.optString("tube_hour", "01:00")};
+            on.setChecked(p.optBoolean("tube_night", true));
+            hour.setText("🕐 Ora di inizio: " + at[0]);
+            note.setText(about);
+            on.setEnabled(true);
+            hour.setEnabled(true);
+            on.setOnCheckedChangeListener((b, checked) -> Api.async(() -> Api.social("/api/settings", new JSONObject().put("tube_night", checked).toString()),
+                    (r, x) -> note.setText(x == null ? "Salvato ✓ " + about : "⚠️ Non salvato: " + x.getMessage())));
+            hour.setOnClickListener(v -> {
+                String[] hm = at[0].split(":");
+                new TimePickerDialog(this, DIALOG, (view, h, m) -> {
+                    final String value = String.format(java.util.Locale.ROOT, "%02d:%02d", h, m);
+                    Api.async(() -> Api.social("/api/settings", new JSONObject().put("tube_hour", value).toString()), (r, x) -> {
+                        if (x != null) { note.setText("⚠️ Non salvato: " + x.getMessage()); return; }
+                        at[0] = value;
+                        hour.setText("🕐 Ora di inizio: " + value);
+                        note.setText("Salvato ✓ " + about);
+                    });
+                }, Integer.parseInt(hm[0]), Integer.parseInt(hm[1]), true).show();
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ SwipeTube: i film lunghi, uno a notte
+    final Map<String, android.graphics.Bitmap> covers = new HashMap<>();
+    boolean tubeOpen;                     // evita due finestre con un doppio tocco
+
+    void showTube() {
+        if (tubeOpen) return;
+        tubeOpen = true;
+        toast("Un attimo...");
+        Api.async(() -> { String list = Api.social("/api/tube", null); return new String[]{Api.socialBase(), list}; }, (first, e) -> {
+            if (e != null || isFinishing()) { tubeOpen = false; if (e != null) toast(e.getMessage()); return; }
+            final String base = first[0];
+            final android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar);
+            LinearLayout col = vbox();
+            col.setFitsSystemWindows(true);
+            col.setBackgroundColor(BG);
+            TextView close = button("✕ Chiudi SwipeTube", LINE);
+            close.setOnClickListener(v -> d.dismiss());
+            col.addView(close);
+            final LinearLayout list = vbox();
+            list.setPadding(dp(14), dp(6), dp(14), dp(14));
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(list);
+            col.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+            d.setContentView(col);
+
+            covers.clear();
+            final String[] shown = {first[1]};
+            paintTube(list, base, first[1]);
+            final Runnable[] again = new Runnable[1];
+            again[0] = () -> {                                    // avanzamento in diretta finche' l'elenco e' aperto
+                if (!d.isShowing()) return;
+                if (!active) { ui.postDelayed(again[0], 5000); return; }
+                Api.async(() -> Api.social("/api/tube", null), (json, x) -> {
+                    if (!d.isShowing()) return;
+                    if (x == null && !json.equals(shown[0])) { shown[0] = json; paintTube(list, base, json); }
+                    ui.postDelayed(again[0], 5000);
+                });
+            };
+            d.setOnDismissListener(x -> { tubeOpen = false; ui.removeCallbacks(again[0]); setQuiet(false); });
+            setQuiet(true);
+            d.show();
+            ui.postDelayed(again[0], 5000);
+        });
+    }
+
+    void paintTube(LinearLayout list, String base, String json) {
+        list.removeAllViews();
+        JSONArray films;
+        try { films = new JSONArray(json); } catch (org.json.JSONException e) { films = new JSONArray(); }
+        if (films.length() == 0)
+            list.addView(text("Ancora nessun film. Il primo arriva di notte: l'orario si cambia in ⚙️ Impostazioni.", 15, MUT, false));
+        final int coverHeight = (getResources().getDisplayMetrics().widthPixels - dp(28)) * 9 / 16;
+        for (int i = 0; i < films.length(); i++) {
+            final JSONObject f = films.optJSONObject(i);
+            if (f == null) continue;
+            final String url = base + "/api/tube/" + Uri.encode(f.optString("id")), key = "?t=" + Uri.encode(Api.token);
+            final String state = f.optString("state"), detail = f.optString("detail");
+            LinearLayout box = vbox();
+            box.setPadding(0, 0, 0, dp(22));
+
+            android.widget.ImageView cover = new android.widget.ImageView(this);
+            cover.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            cover.setBackground(rounded(CARD, 12));
+            cover.setClipToOutline(true);
+            box.addView(cover, new LinearLayout.LayoutParams(-1, coverHeight));
+            if (f.optBoolean("has_cover")) tubeCover(cover, url + "/cover" + key);
+
+            TextView title = text(f.optString("title"), 18, Color.WHITE, true);
+            title.setPadding(0, dp(8), 0, dp(2));
+            box.addView(title);
+            if ("generating".equals(state)) {
+                android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(100);
+                bar.setProgress(f.optInt("progress"));
+                box.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+                box.addView(text(f.optInt("progress") + "% · " + detail, 13, MUT, false));
+            } else if ("error".equals(state)) {
+                box.addView(text("⚠️ " + (detail.isEmpty() ? "Non riuscito" : detail), 13, BAD, false));
+            } else {
+                int s = (int) Math.round(f.optDouble("seconds", 0));
+                if (s > 0) box.addView(text(String.format(java.util.Locale.ROOT, "▶ %d:%02d", s / 60, s % 60), 13, OK, false));
+            }
+            TextView desc = text(f.optString("description"), 14, 0xFFDDDDDD, false);
+            desc.setPadding(0, dp(4), 0, 0);
+            box.addView(desc);
+
+            box.setOnClickListener(v -> {
+                if (f.optBoolean("has_film")) startActivity(new Intent(this, TubePlayerActivity.class).putExtra("url", url + "/film" + key));
+                else toast("error".equals(state) ? "Questo film non è riuscito" : "Il film non è ancora pronto");
+            });
+            list.addView(box);
+        }
+    }
+
+    void tubeCover(android.widget.ImageView into, String url) {
+        android.graphics.Bitmap ready = covers.get(url);
+        if (ready != null) { into.setImageBitmap(ready); return; }
+        Api.async(() -> {
+            java.net.URLConnection c = new java.net.URL(url).openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(20000);
+            android.graphics.BitmapFactory.Options half = new android.graphics.BitmapFactory.Options();
+            half.inSampleSize = 2;                                  // 1920x1080 sul telefono basta a meta'
+            try (InputStream in = c.getInputStream()) { return android.graphics.BitmapFactory.decodeStream(in, null, half); }
+        }, (b, e) -> {
+            if (b == null) return;
+            covers.put(url, b);
+            into.setImageBitmap(b);
+        });
     }
 
     /** Timer dell'agente: a che ora si accende e a che ora si spegne (orari del PC). */

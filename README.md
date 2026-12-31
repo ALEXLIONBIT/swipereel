@@ -78,6 +78,16 @@ Con 🔑 **Accessi** (client PC e app) entri una volta in TikTok, YouTube e Inst
 - I siti possono limitare gli account che pubblicano con strumenti automatici: usalo con moderazione.
 - Prova senza pubblicare: `SOCIAL_DRY_RUN=1 ./run-social.sh`.
 
+## SwipeTube: un film a notte
+
+🎬 (in alto, sul telefono e sul client PC) apre i film orizzontali lunghi, circa 10 minuti in 1920x1080. Ogni film ha copertina, titolo, descrizione ed elenco delle scene; mentre è in lavorazione si vede l'avanzamento. Sul PC puoi anche scaricarlo ed eliminarlo, sul telefono si guarda a tutto schermo in orizzontale.
+
+In ⚙️ Impostazioni: **crea un film ogni notte** (di base acceso) e l'ora di inizio (01:00, orario del PC). La generazione tiene occupata la scheda video per ore (circa 11 su una RTX 5070 da 12 GB): mentre gira, l'agente dei video brevi resta in pausa.
+
+Per il film di ogni notte lancia una volta `./install-tube.sh`. Servono gli strumenti locali in `~/ltx-tools` (Z-Image, MiniMax H3, upscaling), Muse su Magnitude per la storia e una voce salvata in CastVoice per il narratore (Qwen3-TTS, in locale). I personaggi stanno in `data/tube/cast.json`, che non va su GitHub. Un film a mano: `python3 server/tube.py film <nome> --theme "..."`; se si interrompe, riprende da dove era.
+
+La sezione gira nel servizio sulla porta 8789, quindi serve `./install-social.sh` (e Tailscale per guardare da telefono o da un altro PC). Il generatore scrive una cartella per film, `data/tube/<id>/`, con `meta.json`, `film.mp4` e `cover.jpg`; le cartelle senza `meta.json` non compaiono. Le due impostazioni stanno nella tabella `prefs` di `data/social.db` (`tube_night`, `tube_hour`, valori in JSON; se la riga manca vale il valore di base).
+
 ## Copia da TikTok
 
 📋 apre TikTok: scorri normalmente e premi **Copia questo video**. Il PC lo scarica (se si può), lo guarda e lascia all'agente una proposta: stessa scena e stesse azioni, con il cane protagonista. Quando è pronto compare in home.

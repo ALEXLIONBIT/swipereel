@@ -16,6 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
+from tube_api import router as tube_router
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 PROFILE = os.environ.get("SOCIAL_PROFILE") or os.path.join(DATA, "browser")    # sessioni: leggibili solo dall'utente
@@ -93,8 +95,8 @@ class Jobs:
         self.db.commit()
 
     def prefs(self):
-        """Impostazioni del tasto Condividi, uguali per telefono e web."""
-        p = {"targets": [], "hd": True, "kids": False}
+        """Impostazioni del tasto Condividi e di SwipeTube, uguali per telefono e web."""
+        p = {"targets": [], "hd": True, "kids": False, "tube_night": True, "tube_hour": "01:00"}
         p.update({r["k"]: json.loads(r["v"]) for r in self.db.execute("SELECT * FROM prefs")})
         return p
 
@@ -942,6 +944,8 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(tube_router)
+TUBE_MEDIA = re.compile(r"/api/tube/[^/]+/(film|cover)")       # <video>, <img> e VideoView non possono mandare X-Token
 TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 
 
@@ -983,11 +987,15 @@ async def guard(request: Request, call_next):
     elif request.url.path in ("/accessi", "/tiktok"):                 # pagina senza dati: il codice lo usa lei per le API
         resp = await call_next(request)
     else:
-        why = allowed(request, request.headers.get("x-token"))
+        tok = request.headers.get("x-token")
+        if not tok and request.method == "GET" and TUBE_MEDIA.fullmatch(request.url.path):
+            tok = request.query_params.get("t")
+        why = allowed(request, tok)
         resp = JSONResponse({"detail": why}, 401 if why == "codice non valido" else 403) if why else await call_next(request)
     if origin and same_app(origin, host):
         resp.headers.update({"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "x-token, content-type",
-                             "Access-Control-Allow-Methods": "GET, POST", "Vary": "Origin"})
+                             "Access-Control-Allow-Methods": "GET, POST, DELETE" if request.url.path.startswith("/api/tube/") else "GET, POST",
+                             "Vary": "Origin"})
     resp.headers["Cache-Control"] = "no-store"
     own = " ".join(f"http://{host}:{p}" for p in PORTS) if re.fullmatch(r"[\w.-]+", host) else "'none'"
     resp.headers["Content-Security-Policy"] = f"frame-ancestors {own}"      # nessun altro sito la può incorporare
@@ -1156,7 +1164,11 @@ async def set_settings(request: Request):
     b, new = await request.json(), {}
     if "targets" in b:
         new["targets"] = [p for p in SITES if p in list(b["targets"])]
-    new.update({k: bool(b[k]) for k in ("hd", "kids") if k in b})
+    new.update({k: bool(b[k]) for k in ("hd", "kids", "tube_night") if k in b})
+    if "tube_hour" in b:
+        if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", str(b["tube_hour"])):
+            raise HTTPException(400, "Orario non valido: scrivilo come 01:00.")
+        new["tube_hour"] = str(b["tube_hour"])
     jobs.set_prefs(new)
     return jobs.prefs()
 
